@@ -1,4 +1,4 @@
-# Plex6 0.2.15 for Vodka Continued (Win64)
+# Plex6 0.2.16 for Vodka Continued (Win64)
 # SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding(SupportsShouldProcess=$true)]
 param([ValidateSet('Check','Install','Restore','Revert')][string]$Action='Check')
@@ -12,21 +12,26 @@ $mods=Join-Path $runner 'mods'
 $plugins=Join-Path $runner 'plugins'
 $app=Join-Path $local 'Plex6'
 $backups=Join-Path $app 'backups'
-$record=Join-Path $backups 'before-Plex6-0.2.15-public'
+$record=Join-Path $backups 'before-Plex6-0.2.16-public'
 $receipt=Join-Path $record 'state.txt'
 $portable=Join-Path $mods 'viper'
 $shared=Join-Path $local 'VIper'
 $names=@('Plex6.exe','Plex6Prompt.exe','Plex6TV.asi','viper_in_game_tv.toml','viper_in_game_tv.dll')
 $folders=@('player','player','plugins','receiver','receiver')
 $digests=@(
-    '3C9CC4FA3D46F050EF23B195D97D70D3E3639714798844CFEF1725B79E5F4FFF',
+    '2EDE624A6A5B51371AC6874FEC7172840577A4951898377454782EDBF3B1977A',
     '538B64C3B15838B667122193C33CED9D9B9377EE30161F90D0EAC10E1FB33E3C',
     '0615E1FA24570F1D697D373251311370845FC51C1353BEBE935E9A0CE03AD164',
     '4687B6D52EBCA12AA2BA2F238884F201D0B33C7AACEF460CF45FED3BD116EB6C',
-    '1D95C698E21D478E6A20729E9723F4A9D71D59EBE2A261164CB33738C2A5E209'
+    'C392D860D4756FAE6F124E3A81986B7B0623AD1A7DC7B85B891B0FCED3CADED3'
 )
+# An upgrade has its own receipt. Restoring it returns to 0.2.15 without
+# consuming that installer's original pre-Plex6 backup.
+$priorHashes=@{
+    0='3C9CC4FA3D46F050EF23B195D97D70D3E3639714798844CFEF1725B79E5F4FFF'
+    4='1D95C698E21D478E6A20729E9723F4A9D71D59EBE2A261164CB33738C2A5E209'
+}
 $stock='01800DDC24960884C2349269DAEA932F28C5D70944349CB4A0ADD43E1E178CC3'
-$original=Join-Path $record $names[4]
 $viseHash='8E641290AEBF516E4E10D52FA46BA48D5A5FDF8C528E8936376D9A52ED12A1E4'
 
 # Verify every existing path component, even for destinations not created yet.
@@ -55,8 +60,8 @@ function Assert-Digest([string]$Path,[string]$Hash) {
     if ((Read-Digest $Path) -ne $Hash) { throw "Missing or changed file at $Path" }
 }
 function Assert-Closed {
-    if (Get-Process -Name 'vodka-continued','game_scarlett_master','Plex6','Plex6Prompt' -ErrorAction SilentlyContinue) {
-        throw 'Close the game and Plex6 before installing or restoring. The separate launcher can stay open.'
+    if (Get-Process -Name 'vodka-continued','game_scarlett_master','Plex6','Plex6Prompt','DigammaTV' -ErrorAction SilentlyContinue) {
+        throw 'Close the game, Plex6 and Digamma TV before installing or restoring. The separate launcher can stay open.'
     }
 }
 function Require-File([string]$Path,[string]$Help) {
@@ -99,14 +104,24 @@ function Assert-Runtime([string]$Layout) {
     $major=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $vlc 'libvlc.dll')).FileMajorPart
     if ($major -gt 0 -and $major -ne 3) { throw $need }
 }
+function Get-SavedDigest([int]$Index,[string]$Flag) {
+    if ($Flag -eq '2') { return $stock }
+    if ($Flag -eq '3') { return $priorHashes[$Index] }
+    return '-'
+}
 function Assert-Receipt([string]$Expected) {
     Assert-LocalPath $receipt
     if ([IO.File]::ReadAllText($receipt) -cne $Expected) { throw "The Plex6 restore record changed at $record" }
-    if ($Expected.EndsWith('2')) { Assert-Digest $original $stock }
+    $saved=$Expected.Split('|')[2]
+    foreach ($index in 0,4) {
+        $digest=Get-SavedDigest $index $saved[$index]
+        if ($digest -ne '-') { Assert-Digest (Join-Path $record $names[$index]) $digest }
+    }
 }
 
 # The receipt contains only a layout choice and five fixed flags. It never
-# supplies filenames or paths. 0 = absent, 1 = already there, 2 = stock TV.
+# supplies filenames or paths. 0 = absent, 1 = already there, 2 = stock TV,
+# 3 = original 0.2.15 player or receiver, verified against the fixed hashes.
 Assert-LocalPath $record
 $hasRecord=Test-Path -LiteralPath $record
 if ($hasRecord) {
@@ -115,7 +130,7 @@ if ($hasRecord) {
         throw "Missing or invalid restore record at $record. Do not overwrite this backup."
     }
     $line=[IO.File]::ReadAllText($receipt)
-    if ($line -cnotmatch '\APlex6-0\.2\.15\|(portable|shared)\|([01]{4}[012])\z') {
+    if ($line -cnotmatch '\APlex6-0\.2\.16\|(portable|shared)\|([013][01]{3}[0123])\z') {
         throw "Invalid restore record at $record. Do not overwrite this backup."
     }
     $layout=$Matches[1]
@@ -142,10 +157,14 @@ foreach ($i in $order) {
     $source=Join-Path (Join-Path $PSScriptRoot $folders[$i]) $name
     if (!$restore) { Assert-Digest $source $hash }
     $current=Read-Digest $target
+    if (!$restore -and $i -eq 4 -and $current -eq 'CA501227CB0B62DBE81157AF31002985D829DF749CC50CC4086167AE35711081') {
+        throw 'Found Digamma TV 0.1.4. Upgrade Digamma TV to 0.1.5 first, then install Plex6 0.2.16.'
+    }
     if (!$hasRecord) {
         if ($current -eq '-') { $flags+='0' }
         elseif ($current -eq $hash -or $i -eq 3) { $flags+='1' }
         elseif ($i -eq 4 -and $current -eq $stock) { $flags+='2' }
+        elseif ($priorHashes.ContainsKey($i) -and $current -eq $priorHashes[$i]) { $flags+='3' }
         else { throw "Existing $name is a different version. Keep a backup and resolve the conflict manually. Setup will not overwrite it." }
     }
     $flag=[string]$flags[$i]
@@ -154,31 +173,37 @@ foreach ($i in $order) {
         "Keep existing $name"
         continue
     }
-    $before=if ($flag -eq '2') { $stock } else { '-' }
+    $before=Get-SavedDigest $i $flag
     if ($current -ne $hash -and $current -ne $before) {
         if ($i -eq 3) { "Keep customized $name"; continue }
         throw "$name has changed since installation. Keep a backup and inspect $target before continuing."
     }
-    if ($restore) { $wanted=$before; $source=$original } else { $wanted=$hash }
+    if ($restore) { $wanted=$before; $source=Join-Path $record $name } else { $wanted=$hash }
     if ($current -eq $wanted) { "Already in place: $name"; continue }
+    if ($i -eq 4 -and ((Test-Path -LiteralPath (Join-Path $plugins 'DigammaTV.asi')) -or
+        (Test-Path -LiteralPath (Join-Path $local 'DigammaTV\backups\before-DigammaTV')))) {
+        throw 'Digamma TV is using this receiver. Restore Digamma TV first before changing the receiver.'
+    }
     if ($wanted -eq '-') { "Move $name into the restore archive" }
+    elseif ($flag -eq '3' -and $restore) { "Restore Plex6 0.2.15 file $name" }
+    elseif ($flag -eq '3') { "Back up and upgrade Plex6 0.2.15 file $name" }
     elseif ($restore) { "Restore the original VIper TV receiver" }
     elseif ($current -eq '-') { "Add $name" }
     else { 'Back up and replace the stock VIper In-Game TV 0.1.17 receiver' }
     $plan+=[pscustomobject]@{Name=$name;Target=$target;Current=$current;Wanted=$wanted;Source=$source}
 }
-if (!$hasRecord) { $line="Plex6-0.2.15|$layout|$flags" }
+if (!$hasRecord) { $line="Plex6-0.2.16|$layout|$flags" }
 if ($Action -eq 'Check') {
     Assert-Closed
     'Check complete. No files were changed. Enable native mods in Vodka Continued before playing.'
     return
 }
 if (!$restore -and !$plan.Count) {
-    'Plex6 0.2.15 is already installed. No files were changed.'
+    'Plex6 0.2.16 is already installed. No files were changed.'
     return
 }
 Assert-Closed
-if (!$PSCmdlet.ShouldProcess('Plex6 0.2.15',"$Action using a verified backup")) { return }
+if (!$PSCmdlet.ShouldProcess('Plex6 0.2.16',"$Action using a verified backup")) { return }
 
 # Stage verified copies on the same volume as both application directories.
 # The restore record is published before the first change. A later run can
@@ -186,7 +211,7 @@ if (!$PSCmdlet.ShouldProcess('Plex6 0.2.15',"$Action using a verified backup")) 
 # for a restore.
 New-LocalDirectory $backups
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
-$tx=Join-Path $backups ("Plex6-0.2.15-$Action-$stamp-"+[guid]::NewGuid().ToString('N'))
+$tx=Join-Path $backups ("Plex6-0.2.16-$Action-$stamp-"+[guid]::NewGuid().ToString('N'))
 New-LocalDirectory $tx
 foreach ($step in $plan) {
     if ($step.Wanted -eq '-') { continue }
@@ -199,12 +224,14 @@ foreach ($step in $plan) {
 if (!$hasRecord) {
     $temp=Join-Path $tx 'snapshot'
     New-LocalDirectory $temp
-    if ($flags.EndsWith('2')) {
-        $existing=Join-Path $active $names[4]
-        $copy=Join-Path $temp $names[4]
-        Assert-Digest $existing $stock
+    foreach ($index in 0,4) {
+        $savedDigest=Get-SavedDigest $index $flags[$index]
+        if ($savedDigest -eq '-') { continue }
+        $existing=Join-Path $directories[$index] $names[$index]
+        $copy=Join-Path $temp $names[$index]
+        Assert-Digest $existing $savedDigest
         [IO.File]::Copy($existing,$copy,$false)
-        Assert-Digest $copy $stock
+        Assert-Digest $copy $savedDigest
     }
     [IO.File]::WriteAllText((Join-Path $temp 'state.txt'),$line)
     [IO.Directory]::Move($temp,$record)
@@ -257,6 +284,6 @@ if ($restore) {
     'Restored the previous setup. Personal settings and existing mods were kept.'
     "Restore archive: $tx"
 } else {
-    'Plex6 0.2.15 installed. Enable native mods, start the game and choose Watch Plex6 at the TV.'
+    'Plex6 0.2.16 installed. Enable native mods, start the game and choose Watch Plex6 at the TV.'
     "Restore record: $record"
 }

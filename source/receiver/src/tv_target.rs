@@ -188,7 +188,8 @@ pub struct TvCandidate {
     pub pos: Vec3,
     /// Exact 3D world-space center of the prop's `rmcDrawable` bounding box.
     pub world_center: Vec3,
-    /// World-space AABB dimensions `(size_x, size_y, size_z)` preserving Z as vertical height.
+    /// Scaled horizontal mesh dimensions for flat screens, world bounds
+    /// for other props. Z always measures world-space height.
     pub world_extents: [f32; 3],
     /// Unit horizontal normal perpendicular to the TV's screen face (points out of the front screen
     /// along RAGE's `-Forward` (`-basis[1]`) convention when `has_canonical_front` is true).
@@ -683,6 +684,16 @@ pub fn candidate_still_alive(cand: &TvCandidate) -> bool {
         cand.drawable,
         cand.shader_group,
     )
+}
+
+/// A streamed prop can reuse a slot, model and drawable at a different location.
+/// Never follow the slot to another screen on the strength of an old prompt.
+pub(super) fn same_live_panel(c: &TvCandidate) -> bool {
+    candidate_still_alive(c) && same_origin(c.pos, unsafe { engine::position(c.entity_ptr) })
+}
+
+fn same_origin(expected: Vec3, current: Vec3) -> bool {
+    expected.distance(current) < 0.20
 }
 
 /// Which shaders on the locked TV prop receive the live video feed.
@@ -1265,8 +1276,19 @@ impl ActiveTvBinding {
     /// optional dead `T10` companion without disconnecting the main TV, and returning both
     /// [`BindingHealth`] and a concise diagnostic reason string.
     pub fn check_health_detailed(&mut self) -> (BindingHealth, &'static str) {
+        self.check_panel_health(None)
+    }
+
+    pub(super) fn check_panel_health(&mut self, pin: Option<super::room::Panel>) -> (BindingHealth, &'static str) {
         if !self.still_alive() {
             return (BindingHealth::NeedsRebind, "main_entity_lost");
+        }
+        // The manual picker also allows moving props. Only an app tied to a
+        // particular TV should abandon a still-live handle that moved away.
+        let c = &self.candidate;
+        if pin.is_some_and(|p| !p.matches(c.model_hash, c.world_center)
+            || !same_origin(c.pos, unsafe { engine::position(c.entity_ptr) })) {
+            return (BindingHealth::NeedsRebind, "panel_location_changed");
         }
         if self.saved.is_empty() {
             return (BindingHealth::NeedsRebind, "no_live_slots");
@@ -1842,29 +1864,44 @@ fn type_pool_contains_live(t: u8, ent_ptr: usize) -> bool {
 /// takes < 50 `VirtualQuery` calls (~0.2 ms on Windows) instead of 200,000+ syscalls (~19 s!),
 /// while staying 100% safe if a pool has uncommitted tail pages.
 fn walk_type_pool_near(t: u8, center: Vec3, radius: f32) -> Vec<usize> {
+    let mut out = Vec::new();
+    walk_slice(t, center, radius, false, 0, None, |ptr| out.push(ptr));
+    out
+}
+
+// Only an index is carried between ticks. Validate the live pool and its
+// readable ranges again on every slice, including after map streaming.
+fn walk_slice(t: u8, center: Vec3, radius: f32, include_center: bool, start: usize, deadline: Option<u64>,
+              mut visit: impl FnMut(usize)) -> Option<usize> {
     let p = engine::type_pool(t);
     if !plausible(p) || !is_readable(p, 0x40) {
-        return Vec::new();
+        return None;
     }
     let Some(storage) = (unsafe { rd::<usize>(p + po::STORAGE) }) else {
-        return Vec::new();
+        return None;
     };
     let stride = unsafe { rd::<u32>(p + po::STRIDE) }.unwrap_or(0) as usize;
     let cap = (unsafe { rd::<u32>(p + po::CAPACITY) }.unwrap_or(0) as usize).min(1 << 17);
     let Some(flags) = (unsafe { rd::<usize>(p + po::FLAGS) }) else {
-        return Vec::new();
+        return None;
     };
     let mask = unsafe { rd::<u32>(p + po::LIVE_MASK) }.unwrap_or(0);
     if !plausible(storage) || stride < 0x80 || cap == 0 || !plausible(flags) {
-        return Vec::new();
+        return None;
     }
 
     let r_sq = radius * radius;
-    let mut out = Vec::new();
     let mut ok_flags_chunk: usize = usize::MAX;
     let mut ok_ent_chunk: usize = usize::MAX;
 
-    for i in 0..cap {
+    let mut checked_prop = false;
+    for i in start..cap {
+        if let Some(until) = deadline {
+            if i > start && (checked_prop || i % 256 == 0) && viper_rt::sys::now_us() >= until {
+                return Some(i);
+            }
+        }
+        checked_prop = false;
         let faddr = flags + 4 * i;
         let fchunk = faddr & !0xFFFF;
         if fchunk != ok_flags_chunk {
@@ -1898,11 +1935,16 @@ fn walk_type_pool_near(t: u8, center: Vec3, radius: f32) -> Vec<usize> {
         let dy = pos.y - center.y;
         let dz = pos.z - center.z;
         let d_sq = dx * dx + dy * dy + dz * dz;
-        if d_sq.is_finite() && d_sq <= r_sq && d_sq >= 0.0001 {
-            out.push(ent);
+        if within_scan(d_sq, r_sq, include_center) {
+            visit(ent);
+            checked_prop = true;
         }
     }
-    out
+    None
+}
+
+fn within_scan(distance_sq: f32, radius_sq: f32, include_center: bool) -> bool {
+    distance_sq.is_finite() && distance_sq <= radius_sq && (include_center || distance_sq >= 0.0001)
 }
 
 #[inline]
@@ -2434,69 +2476,73 @@ fn scan_emissive_companions(
     anchor_centers: &[Vec3],
 ) -> Vec<EmissiveCompanion> {
     let mut out = Vec::new();
-    let near_thresh = COMPANION_PAIR_RADIUS_M + 0.65;
-    let near_thresh_sq = near_thresh * near_thresh;
     for ptr in walk_type_pool_near(POOL_EMISSIVE, center, radius) {
-        let pos = unsafe { engine::position(ptr) };
-        if !anchor_centers.is_empty()
-            && !anchor_centers.iter().any(|ac| {
-                let dx = pos.x - ac.x;
-                let dy = pos.y - ac.y;
-                let dz = pos.z - ac.z;
-                (dx * dx + dy * dy + dz * dz) <= near_thresh_sq
-            })
-        {
-            continue;
-        }
-        let Some((_, mh, arch_aabb)) = read_archetype_info(ptr) else {
-            continue;
-        };
-        if let Some((mn, mx)) = arch_aabb {
-            if !aabb_plausible_for_companion(mn, mx) {
-                continue;
-            }
-        }
-        let Some(drw) = entity_drawable(ptr) else {
-            continue;
-        };
-        let sg = unsafe { rd::<usize>(drw + nm::DRAWABLE_SHADER_GROUP) }.unwrap_or(0);
-        if !plausible(sg) {
-            continue;
-        }
-        let shaders = shader_group_shaders(sg);
-        let has_screen_hash = shaders.iter().any(|&sh| {
-            shader_var_slot(sh, HASH_EMISSIVE_SCREEN_ALT, 0).is_some()
-                || shader_var_slot(sh, HASH_DYNAMIC_RT_TEX, 0).is_some()
-        });
-        let has_emissive_tex = has_screen_hash
-            || shaders
-                .iter()
-                .any(|&sh| shader_var_slot(sh, HASH_EMISSIVE_TEXTURE, 0).is_some());
-        if !has_emissive_tex {
-            continue;
-        }
-        let (wc, wex) = match read_local_aabb(drw, arch_aabb) {
-            Some((mn, mx)) => {
-                let (c, e, _, _) = compute_world_bounds_and_normal(pos, entity_basis(ptr), mn, mx);
-                (c, e)
-            }
-            None => (pos, [0.0, 0.0, 0.0]),
-        };
-        let max_xy = wex[0].max(wex[1]);
-        // Filter out tiny lamp bulbs (0.03..0.17m) and tall vertical fluorescent tubes (0.03x0.03x1.0m).
-        if !has_screen_hash && (max_xy < 0.25 || wex[2] > max_xy * 1.5) {
-            continue;
-        }
-        out.push(EmissiveCompanion {
-            entity_ptr: ptr,
-            pool_type: POOL_EMISSIVE,
-            model_hash: mh,
-            drawable: drw,
-            shader_group: sg,
-            world_center: wc,
-        });
+        if let Some(comp) = inspect_companion(ptr, anchor_centers) { out.push(comp); }
     }
     out
+}
+
+fn inspect_companion(ptr: usize, anchor_centers: &[Vec3]) -> Option<EmissiveCompanion> {
+    let near_thresh = COMPANION_PAIR_RADIUS_M + 0.65;
+    let near_thresh_sq = near_thresh * near_thresh;
+    let pos = unsafe { engine::position(ptr) };
+    if !anchor_centers.is_empty()
+        && !anchor_centers.iter().any(|ac| {
+            let dx = pos.x - ac.x;
+            let dy = pos.y - ac.y;
+            let dz = pos.z - ac.z;
+            (dx * dx + dy * dy + dz * dz) <= near_thresh_sq
+        })
+    {
+        return None;
+    }
+    let Some((_, mh, arch_aabb)) = read_archetype_info(ptr) else {
+        return None;
+    };
+    if let Some((mn, mx)) = arch_aabb {
+        if !aabb_plausible_for_companion(mn, mx) {
+            return None;
+        }
+    }
+    let Some(drw) = entity_drawable(ptr) else {
+        return None;
+    };
+    let sg = unsafe { rd::<usize>(drw + nm::DRAWABLE_SHADER_GROUP) }.unwrap_or(0);
+    if !plausible(sg) {
+        return None;
+    }
+    let shaders = shader_group_shaders(sg);
+    let has_screen_hash = shaders.iter().any(|&sh| {
+        shader_var_slot(sh, HASH_EMISSIVE_SCREEN_ALT, 0).is_some()
+            || shader_var_slot(sh, HASH_DYNAMIC_RT_TEX, 0).is_some()
+    });
+    let has_emissive_tex = has_screen_hash
+        || shaders
+            .iter()
+            .any(|&sh| shader_var_slot(sh, HASH_EMISSIVE_TEXTURE, 0).is_some());
+    if !has_emissive_tex {
+        return None;
+    }
+    let (wc, wex) = match read_local_aabb(drw, arch_aabb) {
+        Some((mn, mx)) => {
+            let (c, e, _, _) = compute_world_bounds_and_normal(pos, entity_basis(ptr), mn, mx);
+            (c, e)
+        }
+        None => (pos, [0.0, 0.0, 0.0]),
+    };
+    let max_xy = wex[0].max(wex[1]);
+    // Filter out tiny lamp bulbs (0.03..0.17m) and tall vertical fluorescent tubes (0.03x0.03x1.0m).
+    if !has_screen_hash && (max_xy < 0.25 || wex[2] > max_xy * 1.5) {
+        return None;
+    }
+    Some(EmissiveCompanion {
+        entity_ptr: ptr,
+        pool_type: POOL_EMISSIVE,
+        model_hash: mh,
+        drawable: drw,
+        shader_group: sg,
+        world_center: wc,
+    })
 }
 
 /// Fast, targeted `T10` emissive-screen-only probe around an already-locked TV (`<= 1.5 m` scan
@@ -2510,6 +2556,338 @@ pub fn find_companion_for_tv(tv_center: Vec3) -> Option<EmissiveCompanion> {
                 .distance(tv_center)
                 .total_cmp(&b.world_center.distance(tv_center))
         })
+}
+
+struct RawCand {
+    entity_ptr: usize,
+    pool_type: u8,
+    model_hash: u64,
+    pos: Vec3,
+    world_center: Vec3,
+    world_extents: [f32; 3],
+    screen_normal: Vec3,
+    has_canonical_front: bool,
+    dist: f32,
+    aim_dot: Option<f32>,
+    drawable: usize,
+    shader_group: usize,
+    shader_count: usize,
+    has_emissive_shader: bool,
+    has_screen_glass_shader: bool,
+}
+
+fn flat_panel(extents: [f32; 3]) -> bool {
+    let [a, b, h] = extents;
+    let w = a.max(b);
+    w >= 0.35 && w <= 4.0 && h >= 0.25 && h <= 2.5 && w >= h * 1.05 && a.min(b) <= 0.45
+}
+
+fn panel_extents(basis: [Vec3; 3], min: [f32; 3], max: [f32; 3], bounds: [f32; 3]) -> [f32; 3] {
+    let a = (max[0] - min[0]) * basis[0].length();
+    let b = (max[1] - min[1]) * basis[1].length();
+    let local = [a, b, bounds[2]];
+    if flat_panel(local) && basis[2].z.abs() >= 0.85 { local } else { bounds }
+}
+
+// Called only from a validated live-pool walk on the game thread.
+fn inspect_body(ptr: usize, pool_type: u8, center: Vec3, cam_pos: Option<Vec3>,
+                cam_fwd: Option<Vec3>, rejected_archs: &mut Vec<usize>, panels_only: bool)
+                -> Option<RawCand> {
+    let pos = unsafe { engine::position(ptr) };
+    // Fast floor-elevation reject BEFORE touching archetypes, drawables, or shaders.
+    if (pos.z - center.z).abs() > 4.5 {
+        return None;
+    }
+    let Some((arch, mh, arch_aabb)) = read_archetype_info(ptr) else {
+        return None;
+    };
+    if rejected_archs.contains(&arch) {
+        return None;
+    }
+    let known_tv = is_known_tv_model(mh);
+    if let Some((mn, mx)) = arch_aabb {
+        if !aabb_plausible_for_tv(mn, mx, known_tv) {
+            if rejected_archs.len() < 128 {
+                rejected_archs.push(arch);
+            }
+            return None;
+        }
+    }
+    let Some(drw) = entity_drawable(ptr) else {
+        return None;
+    };
+    let Some((lmin, lmax)) = read_local_aabb(drw, arch_aabb) else {
+        return None;
+    };
+    if !aabb_plausible_for_tv(lmin, lmax, known_tv) {
+        if rejected_archs.len() < 128 {
+            rejected_archs.push(arch);
+        }
+        return None;
+    }
+    let basis = entity_basis(ptr);
+    let (world_center, bounds, screen_normal, geom_canonical) =
+        compute_world_bounds_and_normal(pos, basis, lmin, lmax);
+    // Only verified known TV models (or props later refined by a `T10` emissive glass
+    // offset) skip viewer-side front calibration — arbitrary Leonida TV props facing `+X`,
+    // `-X`, `+Y`, or `-Y` calibrate cleanly to the viewer's side so `BackOfTvGuard` NEVER
+    // blanks them from the front!
+    let has_canonical_front = model_has_verified_canonical_front(mh, geom_canonical);
+
+    // A rotated flat panel can have a deep world AABB. Measure along
+    // the mesh axes for eligibility and camera sizing at any heading.
+    let world_extents = panel_extents(basis, lmin, lmax, bounds);
+    if panels_only && !known_tv && !flat_panel(world_extents) { return None; }
+    let width = world_extents[0].max(world_extents[1]);
+    let height = world_extents[2];
+    if !known_tv && (width < 0.35 || width > 4.0 || height < 0.25 || height > 2.5) {
+        return None;
+    }
+
+    let sg = unsafe { rd::<usize>(drw + nm::DRAWABLE_SHADER_GROUP) }.unwrap_or(0);
+    if !plausible(sg) {
+        return None;
+    }
+    let shaders = shader_group_shaders(sg);
+    if shaders.is_empty() {
+        return None;
+    }
+    let has_display = !(known_tv && panels_only) && shaders.iter().any(|&sh| {
+        ACTIVE_DISPLAY_VAR_HASHES.iter().any(|&vh| shader_var_slot(sh, vh, 0).is_some())
+    });
+    // A known screen can be checked cheaply from its verified model during
+    // discovery. Final binding still validates every real shader slot.
+    let has_sampler = (panels_only && known_tv) || has_display || shaders.iter().any(|&sh| {
+        TV_SAMPLER_HASHES[..3].iter().any(|&vh| shader_var_slot(sh, vh, 0).is_some())
+    });
+    if !has_sampler {
+        if !known_tv && rejected_archs.len() < 128 { rejected_archs.push(arch); }
+        return None;
+    }
+
+    let dist = world_center.distance(center);
+    let aim_dot = match (cam_pos, cam_fwd) {
+        (Some(cp), Some(cf)) => {
+            let to = Vec3::new(
+                world_center.x - cp.x,
+                world_center.y - cp.y,
+                world_center.z - cp.z,
+            );
+            let len = viper::glb::sqrt_f32(to.x * to.x + to.y * to.y + to.z * to.z);
+            if len > 0.1 {
+                Some((to.x * cf.x + to.y * cf.y + to.z * cf.z) / len)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    let has_emissive_shader = width >= height * 1.05 && has_display;
+    let has_screen_glass_shader = !(panels_only && known_tv) && shaders.iter().any(|&sh| {
+        shader_var_slot(sh, HASH_GLASS_SCREEN_A, 0).is_some()
+            || shader_var_slot(sh, HASH_GLASS_SCREEN_B, 0).is_some()
+    });
+
+    Some(RawCand {
+        entity_ptr: ptr,
+        pool_type,
+        model_hash: mh,
+        pos,
+        world_center,
+        world_extents,
+        screen_normal,
+        has_canonical_front,
+        dist,
+        aim_dot,
+        drawable: drw,
+        shader_group: sg,
+        shader_count: shaders.len(),
+        has_emissive_shader,
+        has_screen_glass_shader,
+    })
+}
+
+fn pair_screen(r: &RawCand, companions: &[EmissiveCompanion], center: Vec3) -> Option<TvCandidate> {
+    let companion = companions
+        .iter()
+        .filter(|c| c.world_center.distance(r.world_center) <= COMPANION_PAIR_RADIUS_M)
+        .min_by(|a, b| {
+            a.world_center
+                .distance(r.world_center)
+                .total_cmp(&b.world_center.distance(r.world_center))
+        })
+        .cloned();
+    let (screen_normal, has_canonical_front) = orient_normal_with_companion(
+        r.world_center,
+        r.screen_normal,
+        r.has_canonical_front,
+        companion.as_ref().map(|c| c.world_center),
+    );
+    let has_emissive_companion = companion.is_some() || r.has_emissive_shader;
+
+    let score = score_tv_candidate(TvScoreInput {
+        world_extents: r.world_extents,
+        world_center_z: r.world_center.z,
+        player_z: center.z,
+        shader_count: r.shader_count,
+        distance: r.dist,
+        aim_dot: r.aim_dot,
+        pool_type: r.pool_type,
+        model_hash: r.model_hash,
+        has_emissive_companion,
+        has_screen_glass_shader: r.has_screen_glass_shader,
+    });
+    if score < -100.0 {
+        return None;
+    }
+
+    Some(TvCandidate {
+        entity_ptr: r.entity_ptr,
+        pool_type: r.pool_type,
+        model_hash: r.model_hash,
+        pos: r.pos,
+        world_center: r.world_center,
+        world_extents: r.world_extents,
+        screen_normal,
+        has_canonical_front,
+        distance: r.dist,
+        drawable: r.drawable,
+        shader_group: r.shader_group,
+        shader_count: r.shader_count,
+        has_emissive_companion,
+        has_screen_glass_shader: r.has_screen_glass_shader,
+        companion,
+        score,
+    })
+}
+
+// The native prompts discover screens even while the TV is off. Keep the
+// manual VIper picker independent, and spread its inspection work across
+// ticks. No game handles are dereferenced from a background thread.
+const SEARCH_RADIUS: f32 = 8.5;
+const PROMPT_POOLS: [u8; 4] = [POOL_OBJECT, POOL_STATIC_PROP, POOL_BUILDING, POOL_EMISSIVE];
+#[derive(Default)]
+pub(super) struct NearbyPanels {
+    pub(super) screens: Vec<TvCandidate>,
+    origin: Option<Vec3>,
+    next: u64,
+    stage: usize,
+    cursor: usize,
+    running: bool,
+    bodies: Vec<RawCand>,
+    anchors: Vec<Vec3>,
+    companions: Vec<EmissiveCompanion>,
+    rejected: Vec<usize>,
+}
+
+impl NearbyPanels {
+    fn add_body(&mut self, body: RawCand, center: Vec3) {
+        // A verified model or built-in screen need not wait behind all the
+        // buildings and separate emissive props. On selection the binding
+        // code will still resolve its companion and recheck the live slot.
+        if is_known_tv_model(body.model_hash) || body.has_emissive_shader {
+            if let Some(screen) = pair_screen(&body, &[], center).filter(TvCandidate::is_confirmed_tv) {
+                if !self.screens.iter().any(|old| super::native_prompt::same(old,&screen)) {
+                    self.screens.push(screen);
+                }
+            }
+        }
+        self.anchors.push(body.world_center);
+        self.bodies.push(body);
+    }
+
+    pub(super) fn advance(&mut self, pos: Vec3, now: u64) {
+        let moved = self.origin.map_or(f32::MAX, |origin| origin.distance(pos));
+        if moved > SEARCH_RADIUS {
+            self.screens.clear();
+            self.running = false;
+        }
+        if !self.running {
+            if now < self.next && moved < 1.6 { return; }
+            self.origin = Some(pos);
+            self.stage = 0;
+            self.cursor = 0;
+            self.bodies.clear();
+            self.anchors.clear();
+            self.companions.clear();
+            self.rejected.clear();
+            self.running = true;
+        }
+        let center = self.origin.unwrap_or(pos);
+        let pool = PROMPT_POOLS[self.stage];
+        // Yield after about one millisecond, completing the current prop
+        // before yielding so no partially inspected shader state is kept.
+        let deadline = viper_rt::sys::now_us().saturating_add(1000);
+        let next = if pool == POOL_EMISSIVE {
+            if self.anchors.is_empty() { None } else {
+                walk_slice(pool, center, SEARCH_RADIUS + 1., false, self.cursor, Some(deadline), |ptr| {
+                    if let Some(comp) = inspect_companion(ptr, &self.anchors) { self.companions.push(comp); }
+                })
+            }
+        } else {
+            walk_slice(pool, center, SEARCH_RADIUS, false, self.cursor, Some(deadline), |ptr| {
+                if let Some(c) = inspect_body(ptr, pool, center, None, None, &mut self.rejected, true) {
+                    self.add_body(c,center);
+                }
+            })
+        };
+        if let Some(next) = next { self.cursor = next; return; }
+        self.cursor = 0;
+        self.stage += 1;
+        if self.stage < PROMPT_POOLS.len() { return; }
+        // No 24-result menu limit or material-based deduplication. Two
+        // identical TVs can be on opposite sides of the same room.
+        self.screens.clear();
+        self.screens.extend(self.bodies.iter()
+            .filter_map(|raw| pair_screen(raw, &self.companions, center))
+            .filter(TvCandidate::is_confirmed_tv));
+        self.running = false;
+        self.next = now.saturating_add(if self.screens.is_empty() { 1350 } else { 4000 });
+    }
+}
+
+// A streamed-out TV can come back at a new address. Search around its
+// *screen*, including props whose origin is exactly there. The manual picker's
+// building filter, shared-material deduplication and row limit do not apply.
+pub(super) fn recover_pinned_panel(
+    pin: super::room::Panel, cached: Option<&TvCandidate>, player: Vec3,
+) -> Option<TvCandidate> {
+    let old = cached.filter(|c| pin.matches(c.model_hash, c.world_center));
+    let radius = old.map_or(SEARCH_RADIUS, |c| c.pos.distance(pin.center) + 0.6);
+    let mut rejected = Vec::new();
+    let mut bodies = Vec::new();
+    let mut companions = Vec::new();
+    for pool in PROMPT_POOLS {
+        if pool == POOL_EMISSIVE {
+            if bodies.is_empty() { return None; }
+            walk_slice(pool, pin.center, 2.0, true, 0, None, |ptr| {
+                if let Some(comp) = inspect_companion(ptr, &[pin.center]) {
+                    companions.push(comp);
+                }
+            });
+        } else {
+            walk_slice(pool, pin.center, radius, true, 0, None, |ptr| {
+                if let Some(c) = inspect_body(ptr, pool, pin.center, None, None, &mut rejected, false) {
+                    if pin.matches(c.model_hash, c.world_center) { bodies.push(c); }
+                }
+            });
+        }
+    }
+    let screens = bodies.iter().filter_map(|r| pair_screen(r, &companions, pin.center))
+        .filter(|c| old.is_some_and(|o| !o.is_confirmed_tv()) || c.is_confirmed_tv());
+    let mut panel = closest_pinned_panel(pin, screens)?;
+    if !same_live_panel(&panel) { return None; }
+    panel.distance = player.distance(panel.world_center);
+    Some(panel)
+}
+
+fn closest_pinned_panel(
+    pin: super::room::Panel, screens: impl Iterator<Item = TvCandidate>,
+) -> Option<TvCandidate> {
+    screens.filter(|c| pin.matches(c.model_hash, c.world_center)).min_by(|a, b| {
+        a.world_center.distance(pin.center).total_cmp(&b.world_center.distance(pin.center))
+    })
 }
 
 /// Scans nearby TV/monitor props across `T4` (Objects), `T12` (Static Props), and optionally
@@ -2528,24 +2906,6 @@ pub fn scan_nearby_tvs(
     radius: f32,
     include_buildings: bool,
 ) -> Vec<TvCandidate> {
-    struct RawCand {
-        entity_ptr: usize,
-        pool_type: u8,
-        model_hash: u64,
-        pos: Vec3,
-        world_center: Vec3,
-        world_extents: [f32; 3],
-        screen_normal: Vec3,
-        has_canonical_front: bool,
-        dist: f32,
-        aim_dot: Option<f32>,
-        drawable: usize,
-        shader_group: usize,
-        shader_count: usize,
-        has_emissive_shader: bool,
-        has_screen_glass_shader: bool,
-    }
-
     let pools: &[u8] = if include_buildings {
         &[POOL_OBJECT, POOL_STATIC_PROP, POOL_BUILDING]
     } else {
@@ -2557,119 +2917,9 @@ pub fn scan_nearby_tvs(
 
     for &pool_type in pools {
         for ptr in walk_type_pool_near(pool_type, center, radius) {
-            let pos = unsafe { engine::position(ptr) };
-            // Fast floor-elevation reject BEFORE touching archetypes, drawables, or shaders.
-            if (pos.z - center.z).abs() > 4.5 {
-                continue;
+            if let Some(r) = inspect_body(ptr, pool_type, center, cam_pos, cam_fwd, &mut rejected_archs, false) {
+                raw.push(r);
             }
-            let Some((arch, mh, arch_aabb)) = read_archetype_info(ptr) else {
-                continue;
-            };
-            if rejected_archs.contains(&arch) {
-                continue;
-            }
-            let known_tv = is_known_tv_model(mh);
-            if let Some((mn, mx)) = arch_aabb {
-                if !aabb_plausible_for_tv(mn, mx, known_tv) {
-                    if rejected_archs.len() < 128 {
-                        rejected_archs.push(arch);
-                    }
-                    continue;
-                }
-            }
-            let Some(drw) = entity_drawable(ptr) else {
-                continue;
-            };
-            let Some((lmin, lmax)) = read_local_aabb(drw, arch_aabb) else {
-                continue;
-            };
-            if !aabb_plausible_for_tv(lmin, lmax, known_tv) {
-                if rejected_archs.len() < 128 {
-                    rejected_archs.push(arch);
-                }
-                continue;
-            }
-            let basis = entity_basis(ptr);
-            let (world_center, world_extents, screen_normal, geom_canonical) =
-                compute_world_bounds_and_normal(pos, basis, lmin, lmax);
-            // Only verified known TV models (or props later refined by a `T10` emissive glass
-            // offset) skip viewer-side front calibration — arbitrary Leonida TV props facing `+X`,
-            // `-X`, `+Y`, or `-Y` calibrate cleanly to the viewer's side so `BackOfTvGuard` NEVER
-            // blanks them from the front!
-            let has_canonical_front = model_has_verified_canonical_front(mh, geom_canonical);
-
-            let width = world_extents[0].max(world_extents[1]);
-            let height = world_extents[2];
-            if !known_tv && (width < 0.35 || width > 4.0 || height < 0.25 || height > 2.5) {
-                continue;
-            }
-
-            let sg = unsafe { rd::<usize>(drw + nm::DRAWABLE_SHADER_GROUP) }.unwrap_or(0);
-            if !plausible(sg) {
-                continue;
-            }
-            let shaders = shader_group_shaders(sg);
-            if shaders.is_empty() {
-                continue;
-            }
-            let has_sampler = shaders.iter().any(|&sh| {
-                TV_SAMPLER_HASHES
-                    .iter()
-                    .any(|&vh| shader_var_slot(sh, vh, 0).is_some())
-            });
-            if !has_sampler {
-                if !known_tv && rejected_archs.len() < 128 {
-                    rejected_archs.push(arch);
-                }
-                continue;
-            }
-
-            let dist = world_center.distance(center);
-            let aim_dot = match (cam_pos, cam_fwd) {
-                (Some(cp), Some(cf)) => {
-                    let to = Vec3::new(
-                        world_center.x - cp.x,
-                        world_center.y - cp.y,
-                        world_center.z - cp.z,
-                    );
-                    let len = viper::glb::sqrt_f32(to.x * to.x + to.y * to.y + to.z * to.z);
-                    if len > 0.1 {
-                        Some((to.x * cf.x + to.y * cf.y + to.z * cf.z) / len)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-
-            let has_emissive_shader = width >= height * 1.05
-                && shaders.iter().any(|&sh| {
-                    shader_var_slot(sh, HASH_EMISSIVE_TEXTURE, 0).is_some()
-                        || shader_var_slot(sh, HASH_EMISSIVE_SCREEN_ALT, 0).is_some()
-                        || shader_var_slot(sh, HASH_DYNAMIC_RT_TEX, 0).is_some()
-                });
-            let has_screen_glass_shader = shaders.iter().any(|&sh| {
-                shader_var_slot(sh, HASH_GLASS_SCREEN_A, 0).is_some()
-                    || shader_var_slot(sh, HASH_GLASS_SCREEN_B, 0).is_some()
-            });
-
-            raw.push(RawCand {
-                entity_ptr: ptr,
-                pool_type,
-                model_hash: mh,
-                pos,
-                world_center,
-                world_extents,
-                screen_normal,
-                has_canonical_front,
-                dist,
-                aim_dot,
-                drawable: drw,
-                shader_group: sg,
-                shader_count: shaders.len(),
-                has_emissive_shader,
-                has_screen_glass_shader,
-            });
         }
     }
 
@@ -2683,57 +2933,7 @@ pub fn scan_nearby_tvs(
 
     let mut out = Vec::with_capacity(raw.len());
     for r in raw {
-        let companion = companions
-            .iter()
-            .filter(|c| c.world_center.distance(r.world_center) <= COMPANION_PAIR_RADIUS_M)
-            .min_by(|a, b| {
-                a.world_center
-                    .distance(r.world_center)
-                    .total_cmp(&b.world_center.distance(r.world_center))
-            })
-            .cloned();
-        let (screen_normal, has_canonical_front) = orient_normal_with_companion(
-            r.world_center,
-            r.screen_normal,
-            r.has_canonical_front,
-            companion.as_ref().map(|c| c.world_center),
-        );
-        let has_emissive_companion = companion.is_some() || r.has_emissive_shader;
-
-        let score = score_tv_candidate(TvScoreInput {
-            world_extents: r.world_extents,
-            world_center_z: r.world_center.z,
-            player_z: center.z,
-            shader_count: r.shader_count,
-            distance: r.dist,
-            aim_dot: r.aim_dot,
-            pool_type: r.pool_type,
-            model_hash: r.model_hash,
-            has_emissive_companion,
-            has_screen_glass_shader: r.has_screen_glass_shader,
-        });
-        if score < -100.0 {
-            continue;
-        }
-
-        out.push(TvCandidate {
-            entity_ptr: r.entity_ptr,
-            pool_type: r.pool_type,
-            model_hash: r.model_hash,
-            pos: r.pos,
-            world_center: r.world_center,
-            world_extents: r.world_extents,
-            screen_normal,
-            has_canonical_front,
-            distance: r.dist,
-            drawable: r.drawable,
-            shader_group: r.shader_group,
-            shader_count: r.shader_count,
-            has_emissive_companion,
-            has_screen_glass_shader: r.has_screen_glass_shader,
-            companion,
-            score,
-        });
+        if let Some(c) = pair_screen(&r, &companions, center) { out.push(c); }
     }
 
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -2747,4 +2947,75 @@ pub fn scan_nearby_tvs(
         }
     }
     dedup
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::room::Room;
+
+    #[test]
+    fn verified_panel_visible_before_buildings_and_companions_finish() {
+        let pos = Vec3::new(15.,9.,3.);
+        let body = |id, model_hash, has_emissive_shader| RawCand {
+            entity_ptr:id, pool_type:POOL_OBJECT, model_hash, pos, world_center:pos,
+            world_extents:[1.25,0.17,0.77], screen_normal:Vec3::new(1.,0.,0.),
+            has_canonical_front:true, dist:2., aim_dot:None, drawable:id+10,
+            shader_group:100, shader_count:7, has_emissive_shader, has_screen_glass_shader:false,
+        };
+        let mut scan = NearbyPanels::default();
+        scan.add_body(body(1,123,false),pos);
+        assert!(scan.screens.is_empty());
+        scan.add_body(body(2,MODEL_HOTEL_TV,false),pos);
+        scan.add_body(body(2,MODEL_HOTEL_TV,false),pos);
+        scan.add_body(body(3,123,true),pos);
+        assert_eq!(scan.screens.len(),2);
+        assert_eq!(scan.screens[0].entity_ptr,2);
+        assert_eq!(scan.screens[1].entity_ptr,3);
+    }
+
+    #[test]
+    fn cached_slot_must_stay_at_the_original_prop_origin() {
+        let here = Vec3::new(15., 9., 3.);
+        assert!(same_origin(here, here + Vec3::UP * 0.01));
+        assert!(!same_origin(here, here + Vec3::UP * 0.25));
+        assert!(!same_origin(here, Vec3::new(f32::NAN, 9., 3.)));
+        // A prop can be centered on the panel itself. Ordinary player scans
+        // retain their existing near-zero rejection.
+        assert!(within_scan(0., 1., true));
+        assert!(!within_scan(0., 1., false));
+        assert!(!within_scan(1.01, 1., true));
+    }
+
+    #[test]
+    fn pinned_wall_screen_survives_streaming_and_shared_shaders() {
+        assert!(PROMPT_POOLS.contains(&POOL_BUILDING));
+        let center = Vec3::new(120., 56., 4.);
+        let wall = TvCandidate {
+            entity_ptr: 1, pool_type: POOL_BUILDING, model_hash: MODEL_HOTEL_TV,
+            pos: center, world_center: center, world_extents: [1.7, 0.2, 1.],
+            screen_normal: Vec3::new(0., 1., 0.), has_canonical_front: true,
+            distance: 2., drawable: 7, shader_group: 42, shader_count: 7,
+            has_emissive_companion: false, has_screen_glass_shader: true,
+            companion: None, score: 125.,
+        };
+        let mut room = Room::default();
+        room.set_panel(&wall);
+        let pin = room.pin.unwrap();
+        let mut candidates = Vec::new();
+        for i in 1..=30 {
+            let pos = center + Vec3::new(i as f32, 0., 0.);
+            candidates.push(TvCandidate {
+                entity_ptr: i, pos, world_center: pos, score: 600., ..wall.clone()
+            });
+        }
+        candidates.push(TvCandidate { model_hash: MODEL_JASON_LIVING_ROOM_TV, ..wall.clone() });
+        assert!(closest_pinned_panel(pin, candidates.iter().cloned()).is_none());
+        let nearby = center + Vec3::UP * 0.35;
+        candidates.push(TvCandidate { entity_ptr: 77, pos: nearby, world_center: nearby, ..wall.clone() });
+        candidates.push(TvCandidate { entity_ptr: 88, ..wall });
+        let recovered = closest_pinned_panel(pin, candidates.into_iter()).unwrap();
+        assert_eq!(recovered.entity_ptr, 88);
+        assert_eq!(recovered.world_center, center);
+    }
 }

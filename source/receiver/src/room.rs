@@ -16,6 +16,11 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) const LIVING_ROOM: Self = Self {
+        center: tv_target::JASON_TV_WORLD_CENTER,
+        model: tv_target::MODEL_JASON_LIVING_ROOM_TV,
+    };
+
     fn from(c: &TvCandidate) -> Self {
         Self {
             center: c.world_center,
@@ -115,6 +120,9 @@ impl TvState {
     // A background frame alone must never switch the player's camera.
     pub(super) fn watch_plex(&mut self, g: &Game<'_>) {
         self.enter_focus(g);
+        if self.digamma_active() {
+            self.pause_watch.after_setup();
+        }
         if self.focus_cam.is_none() && !focus_uses_pip_zoom(self.cfg.pip,self.cfg.pip_focus_zoom) {
             // The game may refuse to create a camera during a transition.
             // Never leave the player locked to an invisible close-up.
@@ -122,11 +130,17 @@ impl TvState {
             self.return_to_room(g);
             return;
         }
-        let _ = g.notify(PLEX_CAMERA_HINT);
+        let _ = g.notify(self.focus_hint());
     }
 
     pub(super) fn return_to_room(&mut self, g: &Game<'_>) {
         self.exit_focus(g);
+        if self.digamma_active() {
+            // Never retain a remote in the room: the handheld must pause and
+            // the player must be able to use their phone and game controls.
+            let _ = g.notify("Digamma paused  |  Select Play Digamma to resume");
+            return;
+        }
         self.focus_exit_grace_until_ms=0;
         self.focus_exit_grace_cap_ms=0;
         self.plex_remote.prompt.hide();
@@ -154,7 +168,11 @@ impl TvState {
         let missing = !self.tv_power || !self.has_locked_tv() || stats.is_none();
         // A phone overlay or lost TV must not leave behind a scripted camera.
         if self.focus_mode {
-            if missing || device {
+            let interrupted = self.digamma_active() &&
+                (self.own_menu_open || any_viper_menu_open(now)
+                    || !capture::is_game_foreground()
+                    || self.pause_watch.update(read_game_timer_ms(g), now));
+            if missing || device || interrupted {
                 self.exit_focus(g);
                 self.focus_exit_grace_until_ms = 0;
             }

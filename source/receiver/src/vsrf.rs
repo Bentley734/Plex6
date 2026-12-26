@@ -35,6 +35,42 @@ const OFF_PUBLISH_SEQ: usize = 184;
 // Plex6 guarantees a sequence number for every published slot.
 const OFF_PLEX6: usize = 192;
 const PLEX6_TAG:u32 = u32::from_le_bytes(*b"PLX6");
+const DIGAMMA_TAG:u32 = u32::from_le_bytes(*b"DGTV");
+const OFF_PRODUCER_HB: usize = 152;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum App { #[default] Plex, Digamma }
+
+impl App {
+    pub(crate) const fn surface(self) -> &'static str {
+        match self {
+            Self::Plex => "tv_surface.shm",
+            Self::Digamma => "digamma_tv.shm",
+        }
+    }
+    pub(crate) const fn origin(self) -> Origin {
+        match self { Self::Plex => Origin::Plex6, Self::Digamma => Origin::Digamma }
+    }
+    fn matches(self, tag:u32) -> bool {
+        self.origin() == identify(tag,1)
+    }
+}
+
+fn known_tag(tag:u32) -> bool { matches!(tag, PLEX6_TAG | DIGAMMA_TAG) }
+
+// Producer timestamps and VIper time have independent origins. Only compare
+// how long the producer counter has been stationary on the consumer clock.
+#[derive(Default)]
+struct Watchdog { seen: Option<(u64,u64)> }
+impl Watchdog {
+    fn live(&mut self, heartbeat:u64, now:u64) -> bool {
+        if let Some((old,since))=self.seen {
+            if old==heartbeat { return now.saturating_sub(since) < 4000; }
+        }
+        self.seen=Some((heartbeat,now));
+        true
+    }
+}
 // Private PLX6 extension. Only the receiver writes the PID and rectangle.
 // The Windows companion owns the video counters and playback state.
 const OFF_RECEIVER_PID: usize = 196;
@@ -42,9 +78,47 @@ const OFF_ALIGNED_RECT: usize = 200;
 const OFF_PRESENTED: usize = 208;
 const OFF_PRODUCED: usize = 212;
 const OFF_VIDEO_MODE: usize = 216;
+// Digamma-only reserved words, one per owned slot, published before MIDDLE.
+const OFF_MOTION_SLOTS: usize = 224;
 // The player writes 1 on request. The receiver consumes it once or clears
 // it when the session loses the remote. No other VSRF producer owns this bit.
 const OFF_SETTINGS_REQUEST: usize = 220;
+const TV_PROTOCOL: u32 = 0x31565450;
+const TV_CAPS: usize = 240;
+const TV_ACTUAL: usize = 244;
+const TV_REQUEST: usize = 300;
+pub(crate) const TV_COUNT: usize = 13;
+pub(crate) type TvWords = [u32; TV_COUNT];
+
+// All fields are aligned, inside the mapped header and owned only by PLX6.
+// The producer requests absolute values plus one so zero always means idle.
+unsafe fn exchange_tv(base: *mut u8, actual: TvWords, accept: bool) -> TvWords {
+    let field = |offset| &*base.add(offset).cast::<AtomicU32>();
+    let idle = [0; TV_COUNT];
+    if field(OFF_PLEX6).load(Ordering::Acquire) != PLEX6_TAG { return idle; }
+    let live = || [OFF_PRODUCER_STATE, OFF_VISIBLE, OFF_FOCUSED].iter()
+        .all(|&offset| field(offset).load(Ordering::Acquire) == 1);
+    let caps = field(TV_CAPS);
+    let ready = accept && live();
+    let negotiated = caps.load(Ordering::Acquire) == TV_PROTOCOL;
+    if !ready && negotiated { caps.store(0, Ordering::Release); }
+    let mut changes = idle;
+    for (i, value) in actual.into_iter().enumerate() {
+        if ready {
+            let current = field(TV_ACTUAL + 4*i);
+            if current.load(Ordering::Relaxed) != value { current.store(value, Ordering::Release); }
+        }
+        let request = field(TV_REQUEST + 4*i);
+        if request.load(Ordering::Acquire) != 0 {
+            changes[i] = request.swap(0, Ordering::AcqRel);
+        }
+    }
+    if ready && live() {
+        if negotiated { return changes; }
+        caps.store(TV_PROTOCOL, Ordering::Release);
+    }
+    idle
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PlexStats {
@@ -74,22 +148,27 @@ unsafe fn set_plex_rect(base: *mut u8, pid: u32, packed: u64) {
 // player keeps the decoder and audio running while we return game controls.
 unsafe fn release_input(base:*mut u8, disconnect:bool) {
     let field=|offset| &*base.add(offset).cast::<AtomicU32>();
-    if field(OFF_PLEX6).load(Ordering::Acquire)!=PLEX6_TAG {return;}
+    if !known_tag(field(OFF_PLEX6).load(Ordering::Acquire)) {return;}
     field(OFF_FOCUSED).store(0,Ordering::Release);
     if disconnect {field(OFF_VISIBLE).store(0,Ordering::Release);}
     field(OFF_SETTINGS_REQUEST).store(0, Ordering::Release);
+    exchange_tv(base, [0; TV_COUNT], false);
 }
 
 // SAFETY: same aligned, live mapping as set_plex_rect. Discard stale requests
 // even when a focus handoff or producer shutdown races this call.
 unsafe fn take_plex_settings(base: *mut u8) -> bool {
+    take_command(base, PLEX6_TAG, 1)
+}
+
+unsafe fn take_command(base:*mut u8, tag:u32, command:u32) -> bool {
     let field = |offset| &*base.add(offset).cast::<AtomicU32>();
-    if field(OFF_PLEX6).load(Ordering::Acquire) != PLEX6_TAG {
+    if field(OFF_PLEX6).load(Ordering::Acquire) != tag {
         return false;
     }
     let request = field(OFF_SETTINGS_REQUEST);
-    request.load(Ordering::Acquire) == 1
-        && request.compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    request.load(Ordering::Acquire) == command
+        && request.compare_exchange(command, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
         && field(OFF_PRODUCER_STATE).load(Ordering::Acquire) == 1
         && field(OFF_VISIBLE).load(Ordering::Acquire) == 1
         && field(OFF_FOCUSED).load(Ordering::Acquire) == 1
@@ -98,22 +177,24 @@ unsafe fn take_plex_settings(base: *mut u8) -> bool {
 // SAFETY: same aligned, live mapping as set_plex_rect.
 unsafe fn read_plex_stats(base: *mut u8) -> Option<PlexStats> {
     let get = |offset| (&*base.add(offset).cast::<AtomicU32>()).load(Ordering::Acquire);
-    if identify(get(OFF_PLEX6), get(OFF_PRODUCER_STATE)) != Origin::Plex6 {
+    let tag=get(OFF_PLEX6);
+    if !known_tag(tag) || get(OFF_PRODUCER_STATE)!=1 {
         return None;
     }
     Some(PlexStats {
-        mode: get(OFF_VIDEO_MODE),
+        mode: if tag==DIGAMMA_TAG { 0 } else { get(OFF_VIDEO_MODE) },
         presented: get(OFF_PRESENTED),
         produced: get(OFF_PRODUCED),
     })
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Origin { Absent, Other, Stopped, Plex6 }
+pub(crate) enum Origin { Absent, Other, Stopped, Plex6, Digamma }
 
 fn identify(tag:u32, running:u32) -> Origin {
-    if tag!=PLEX6_TAG {Origin::Other}
+    if !known_tag(tag) {Origin::Other}
     else if running!=1 {Origin::Stopped}
+    else if tag==DIGAMMA_TAG {Origin::Digamma}
     else {Origin::Plex6}
 }
 
@@ -167,6 +248,7 @@ pub fn parse_vsrf_header(bytes: &[u8]) -> Option<VsrfHeader> {
 /// Frame snapshot read from a `VSRF` region (BGRA8 top-down).
 #[derive(Clone, Debug, Default)]
 pub struct VsrfFrame {
+    pub motion: bool,
     pub width: u32,
     pub height: u32,
     pub seq: u64,
@@ -225,7 +307,7 @@ pub unsafe fn poll_vsrf_region(
     let sh = (&*(base.add(slot_off + 4) as *const AtomicU32)).load(Ordering::Acquire);
     let slot_seq = (&*(base.add(slot_off + 24) as *const AtomicU64)).load(Ordering::Acquire);
     let tag = (&*base.add(OFF_PLEX6).cast::<AtomicU32>()).load(Ordering::Acquire);
-    let effective_seq = if tag == PLEX6_TAG {
+    let effective_seq = if known_tag(tag) {
         if !visible || !focused || !out.producer_running {
             (&*base.add(OFF_SETTINGS_REQUEST).cast::<AtomicU32>()).store(0, Ordering::Release);
         }
@@ -265,6 +347,8 @@ pub unsafe fn poll_vsrf_region(
     out.width = w;
     out.height = h;
     out.seq = effective_seq;
+    out.motion = tag == DIGAMMA_TAG &&
+        (&*base.add(OFF_MOTION_SLOTS + front as usize * 4).cast::<AtomicU32>()).load(Ordering::Acquire) == 1;
     true
 }
 
@@ -330,6 +414,9 @@ mod win_impl {
         view: *mut u8,
         header: Option<VsrfHeader>,
         last_probe_ms: u64,
+        pub(crate) app: App,
+        watchdog: Watchdog,
+        attached: bool,
     }
 
     impl VsrfConsumer {
@@ -341,11 +428,24 @@ mod win_impl {
                 view: core::ptr::null_mut(),
                 header: None,
                 last_probe_ms: 0,
+                app: App::Plex,
+                watchdog: Watchdog::default(),
+                attached: false,
             }
         }
 
         pub fn is_connected(&self) -> bool {
             !self.view.is_null() && self.header.is_some()
+        }
+
+        pub(crate) fn digamma_closed(&mut self, now: u64) -> bool {
+            if self.app != App::Digamma || !self.is_connected() { return false; }
+            unsafe {
+                let hb = (&*self.view.add(OFF_PRODUCER_HB).cast::<AtomicU64>()).load(Ordering::Acquire);
+                !self.watchdog.live(hb, now)
+                    || take_command(self.view, DIGAMMA_TAG, 2)
+                    || self.plex_stats().is_none()
+            }
         }
 
         // Inspect the header first. An unrelated source never receives a
@@ -355,16 +455,23 @@ mod win_impl {
             if !self.is_connected() && !self.try_connect(now_ms,true) {return Origin::Absent;}
             unsafe {
                 let get=|offset| (&*self.view.add(offset).cast::<AtomicU32>()).load(Ordering::Acquire);
-                identify(get(OFF_PLEX6),get(OFF_PRODUCER_STATE))
+                let tag = get(OFF_PLEX6);
+                if !self.app.matches(tag) { return Origin::Other; }
+                identify(tag,get(OFF_PRODUCER_STATE))
             }
         }
 
         pub(crate) fn release_plex_input(&self, disconnect:bool) {
-            if self.is_connected() {unsafe {release_input(self.view,disconnect)}}
+            if self.attached && self.is_connected() {unsafe {release_input(self.view,disconnect)}}
         }
 
         pub(crate) fn take_settings_request(&self) -> bool {
             self.is_connected() && unsafe { take_plex_settings(self.view) }
+        }
+
+        pub(crate) fn exchange_settings(&self, values: TvWords, accept: bool) -> TvWords {
+            if self.app != App::Plex || !self.attached || !self.is_connected() { return [0; TV_COUNT]; }
+            unsafe { exchange_tv(self.view, values, accept) }
         }
 
         pub(crate) fn publish_plex_rect(&self, packed: u64) {
@@ -381,7 +488,9 @@ mod win_impl {
 
         pub fn disconnect(&mut self) {
             self.release_plex_input(true);
-            self.publish_plex_rect(0);
+            if self.attached { self.publish_plex_rect(0); }
+            self.attached = false;
+            self.watchdog = Watchdog::default();
             if let Some(apis) = self.apis.as_ref() {
                 unsafe {
                     if !self.view.is_null() {
@@ -414,7 +523,7 @@ mod win_impl {
             };
             // Only Watch Plex uses the Windows host path. Generic VSRF keeps
             // its original game folder for other producers.
-            let base = if plex {
+            let base = if plex || self.app==App::Digamma {
                 let Some(host)=crate::companion::runner_dir() else {return false;};
                 host
             } else {
@@ -422,7 +531,7 @@ mod win_impl {
             };
             let trimmed = base.trim_end_matches(|c| c == '\\' || c == '/' || c == '\0');
             if trimmed.is_empty() {return false;}
-            let path = WidePath::join(&[], &format!("{trimmed}\\tv_surface.shm"));
+            let path = WidePath::join(&[], &format!("{trimmed}\\{}", self.app.surface()));
             unsafe {
                 let file = (apis.create_file_w)(
                     path.units().as_ptr(),
@@ -500,6 +609,11 @@ mod win_impl {
                 return false;
             };
             unsafe {
+                if self.app==App::Digamma {
+                    let tag=(&*self.view.add(OFF_PLEX6).cast::<AtomicU32>()).load(Ordering::Acquire);
+                    if !self.app.matches(tag) { out.producer_running=false; return false; }
+                }
+                self.attached = true;
                 poll_vsrf_region(
                     self.view,
                     &hdr,
@@ -526,18 +640,20 @@ mod win_impl {
 mod win_impl {
     use super::*;
 
-    pub struct VsrfConsumer;
+    pub struct VsrfConsumer { pub(crate) app: App }
 
     impl VsrfConsumer {
         pub fn new() -> Self {
-            Self
+            Self { app: App::Plex }
         }
+        pub(crate) fn digamma_closed(&mut self, _now:u64) -> bool { false }
         pub fn is_connected(&self) -> bool {
             false
         }
         pub(crate) fn origin(&mut self, _now_ms:u64, _first:bool) -> Origin {Origin::Absent}
         pub(crate) fn release_plex_input(&self, _disconnect:bool) {}
         pub(crate) fn take_settings_request(&self) -> bool { false }
+        pub(crate) fn exchange_settings(&self, _: TvWords, _: bool) -> TvWords { [0; TV_COUNT] }
         pub(crate) fn publish_plex_rect(&self, _packed: u64) {}
         pub(crate) fn plex_stats(&self) -> Option<PlexStats> { None }
         pub fn disconnect(&mut self) {}
@@ -609,6 +725,128 @@ mod plex_origin_tests {
                 slot_bytes: HEADER_SIZE,
             };
             unsafe { poll_vsrf_region(self.0.as_mut_ptr(), &hdr, 321, 2, 2, visible, focused, out.seq, out) }
+        }
+    }
+
+    #[test]
+    fn native_sources_have_independent_files_and_identities() {
+        assert_ne!(App::Plex.surface(),App::Digamma.surface());
+        assert_eq!(identify(0x56544744,1),Origin::Digamma);
+        assert_eq!(identify(0x56544744,0),Origin::Stopped);
+        for app in [App::Plex,App::Digamma] {
+            assert_eq!(app.matches(PLEX6_TAG),app==App::Plex);
+            assert_eq!(app.matches(DIGAMMA_TAG),app==App::Digamma);
+            assert!(!app.matches(0));
+        }
+    }
+
+    #[test]
+    fn digamma_sparse_menu_frames_deliver_every_odd_and_even_selection() {
+        let mut r = Region::new(DIGAMMA_TAG);
+        let mut frame = VsrfFrame::default();
+        let mut back = 2;
+        for seq in 1..=12 {
+            let pixels = [seq as u8; 16];
+            r.slot(back, 2, seq, &pixels);
+            r.0[OFF_MOTION_SLOTS + back * 4] = (seq & 1) as u8;
+            let previous = r.0[OFF_MIDDLE];
+            r.0[OFF_MIDDLE] = back as u8 | 4;
+            r.0[OFF_PUBLISH_SEQ] = seq as u8;
+            back = (previous & 3) as usize;
+            assert!(r.poll(&mut frame));
+            assert_eq!(frame.seq, seq);
+            assert_eq!(frame.motion, seq & 1 != 0);
+            assert_eq!(frame.bgra, pixels);
+            assert!(!r.poll(&mut frame));
+        }
+    }
+
+    #[test]
+    fn motion_flag_only_follows_digamma_gameplay() {
+        for (tag, value, expected) in [(PLEX6_TAG,1,false),(DIGAMMA_TAG,2,false),(DIGAMMA_TAG,1,true)] {
+            let mut r = Region::new(tag);
+            r.slot(2, 2, 1, &[0; 16]);
+            r.0[OFF_MIDDLE] = 6;
+            r.0[OFF_MOTION_SLOTS + 8] = value;
+            let mut frame = VsrfFrame::default();
+            assert!(r.poll(&mut frame));
+            assert_eq!(frame.motion, expected);
+        }
+    }
+
+    #[test]
+    fn digamma_uses_its_own_slot_and_quit_channel_only() {
+        let mut r=Region::new(DIGAMMA_TAG);
+        r.slot(0,2,7,&[48;16]);
+        r.0[OFF_PUBLISH_SEQ]=12;
+        r.0[OFF_VIDEO_MODE]=1;
+        let mut frame=VsrfFrame::default();
+        assert!(r.poll(&mut frame));
+        assert_eq!(frame.seq,7); // Ignore the newer frame in a different slot.
+        assert_eq!(frame.bgra,&[48;16]);
+        let base=r.0.as_mut_ptr();
+        assert_eq!(unsafe {read_plex_stats(base)}.unwrap().mode,0);
+        r.0[OFF_SETTINGS_REQUEST]=1;
+        assert!(!unsafe {take_plex_settings(base)});
+        assert!(!unsafe {take_command(base,DIGAMMA_TAG,2)});
+        r.0[OFF_SETTINGS_REQUEST]=2;
+        assert!(unsafe {take_command(base,DIGAMMA_TAG,2)});
+        assert!(!unsafe {take_command(base,DIGAMMA_TAG,2)});
+        r.0[OFF_SETTINGS_REQUEST]=2;
+        unsafe {release_input(base,false);}
+        assert_eq!(r.0[OFF_FOCUSED],0);
+        assert_eq!(r.0[OFF_VISIBLE],1);
+        assert!(!unsafe {take_command(base,DIGAMMA_TAG,2)});
+        unsafe {release_input(base,true);}
+        assert_eq!(r.0[OFF_VISIBLE],0);
+        let mut plex=Region::new(PLEX6_TAG);
+        plex.0[OFF_SETTINGS_REQUEST]=2;
+        assert!(!unsafe {take_command(plex.0.as_mut_ptr(),DIGAMMA_TAG,2)});
+        assert_eq!(plex.0[OFF_SETTINGS_REQUEST],2);
+    }
+
+    #[test]
+    fn heartbeat_watchdog_tolerates_paused_frames_and_detects_dead_producer() {
+        let mut w=Watchdog::default();
+        assert!(w.live(900_000,3));
+        assert!(w.live(900_000,4002));
+        assert!(w.live(900_001,4003));
+        assert!(!w.live(900_001,8003));
+    }
+
+    #[test]
+    fn tv_settings_require_negotiation_and_revoke_without_replay() {
+        let mut r=Region::new(PLEX6_TAG);
+        let mut frame=VsrfFrame::default();
+        r.poll(&mut frame);
+        let base=r.0.as_mut_ptr();
+        let field=|offset| unsafe { &*base.add(offset).cast::<AtomicU32>() };
+        let values=[5; TV_COUNT];
+        let idle=[0; TV_COUNT];
+        field(TV_REQUEST).store(3,Ordering::Release);
+        assert_eq!(unsafe {exchange_tv(base,values,true)},idle);
+        assert_eq!(field(TV_CAPS).load(Ordering::Acquire),TV_PROTOCOL);
+        assert_eq!(field(TV_ACTUAL+48).load(Ordering::Acquire),5);
+        field(TV_REQUEST+48).store(2,Ordering::Release);
+        assert_eq!(unsafe {exchange_tv(base,values,true)}[12],2);
+        assert_eq!(unsafe {exchange_tv(base,values,true)},idle);
+        for gate in [OFF_FOCUSED, OFF_VISIBLE, OFF_PRODUCER_STATE] {
+            field(TV_REQUEST).store(5,Ordering::Release);
+            field(gate).store(0,Ordering::Release);
+            assert_eq!(unsafe {exchange_tv(base,values,true)},idle);
+            assert_eq!(field(TV_CAPS).load(Ordering::Acquire),0);
+            field(gate).store(1,Ordering::Release);
+            assert_eq!(unsafe {exchange_tv(base,values,true)},idle);
+        }
+        field(TV_REQUEST).store(5,Ordering::Release);
+        unsafe {release_input(base,false);}
+        assert_eq!(field(TV_CAPS).load(Ordering::Acquire),0);
+        assert_eq!(field(TV_REQUEST).load(Ordering::Acquire),0);
+        for tag in [0,DIGAMMA_TAG] {
+            let mut foreign=Region::new(tag);
+            let before=foreign.0;
+            assert_eq!(unsafe {exchange_tv(foreign.0.as_mut_ptr(),values,true)},idle);
+            assert_eq!(before,foreign.0);
         }
     }
 

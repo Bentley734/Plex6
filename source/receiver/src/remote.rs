@@ -10,64 +10,44 @@ const TURN_OFF:u32=10;
 #[derive(Default)]
 pub(super) struct Shortcut {
     pub(super) prompt:native_prompt::Prompt,
-    next:u64,
     pub(super) settings_until: u64,
 }
 
 impl TvState {
     pub(super) fn poll_plex_prompt(&mut self,g:&Game<'_>) {
         let now=sys::now_ms();
-        if now<self.plex_remote.next {return;}
-        self.plex_remote.next=now.saturating_add(45);
-        let blocked=self.focus_mode || self.room.controls() || self.plex_remote.prompt.busy()
+        let blocked=self.focus_mode || self.room.controls()
             || self.plex_pending.is_some() ||
             self.focus_exit_grace_until_ms!=0 || self.own_menu_open;
-        let other_tv=self.locked_tv_candidate().is_some_and(|c| !native_prompt::jason(c.model_hash,c.world_center));
-        if self.plex_remote.prompt.poll(g,now,blocked || other_tv) {
-            viper::log!("Plex6: native Watch Plex6 selected");
-            self.begin_plex(g,plex::Entry::Prompt);
+        let locked=self.binding.as_ref().map(|b|&b.candidate);
+        if let Some((app,panel))=self.plex_remote.prompt.poll(g,now,blocked,locked) {
+            viper::log!("TV: native {:?} selection, {}",app,panel.short_label());
+            self.begin_plex(g,plex::Entry::Prompt(app,panel));
         }
     }
 
-    // A request is consumed even if the remote just lost ownership. Never
-    // defer a press across a camera change, phone session or pause.
-    pub(super) fn poll_tv_settings(&mut self, g: &Game<'_>, now: u64) {
-        if !self.plex_active || !self.vsrf.take_settings_request() { return; }
-        if !(self.focus_mode || self.room.controls()) || !self.tv_power
-            || self.own_menu_open || self.plex_pending.is_some()
-            || self.plex_remote.prompt.busy() || any_viper_menu_open(now)
-            || !capture::is_game_foreground() { return; }
-        if self.focus_mode { self.exit_focus(g); }
-        if self.room.controls() { self.put_away_remote(); }
-        self.plex_remote.prompt.hide();
-        self.plex_remote.settings_until = now.saturating_add(750);
-        g.open_menu();
-    }
-
-    // The native option is specific to Jason's TV. A previous lock elsewhere
-    // or a different model in the same room must not redirect a selection.
-    pub(super) fn find_jason(&mut self,g:&Game<'_>)->bool {
-        if !native_prompt::nearby(g) {return false;}
-        if let Some(c)=self.locked_tv_candidate() {
-            return native_prompt::jason(c.model_hash,c.world_center);
-        }
-        if self.scan_candidates_within(g,native_prompt::JASON_BIND_RANGE+1.0)==0 {return false;}
-        self.candidates.retain(|c|native_prompt::jason(c.model_hash,c.world_center));
-        !self.candidates.is_empty()
-    }
-    pub(super) fn bind_jason(&mut self,g:&Game<'_>)->bool {
-        if !native_prompt::nearby(g) {return false;}
-        if let Some(c)=self.locked_tv_candidate() {
-            return native_prompt::jason(c.model_hash,c.world_center);
+    // Recheck the exact object selected before changing any live binding.
+    // A second instance of the same model must never inherit this press.
+    pub(super) fn bind_selected(&mut self, g:&Game<'_>, panel:&TvCandidate) -> bool {
+        if !native_prompt::nearby(g,panel) {return false;}
+        if self.locked_tv_candidate().is_some_and(|c| native_prompt::same(c,panel)) {
+            return true;
         }
         let Some(pos)=on_foot(g) else {return false;};
-        let Some((i,c))=self.candidates.iter().enumerate()
-            .filter(|(_,c)|native_prompt::jason(c.model_hash,c.world_center))
-            .find_map(|(i,c)|try_revalidate_cached_tv(c,pos,native_prompt::JASON_BIND_RANGE).map(|f|(i,f))) else {return false;};
-        if !native_prompt::jason(c.model_hash,c.world_center) {return false;}
-        self.cand_cursor=i;
+        let Some(fresh)=try_revalidate_cached_tv(panel,pos,native_prompt::BIND_RANGE) else {return false;};
+        if !fresh.is_confirmed_tv() {return false;}
+        let old = self.locked_tv_candidate().cloned();
+        if !self.bind_candidate(g,fresh) {
+            if !self.has_locked_tv() {
+                if let Some(previous)=old.filter(tv_target::same_live_panel) {
+                    self.bind_candidate(g,previous);
+                }
+            }
+            return false;
+        }
         self.manual_lock=false;
-        self.bind_candidate(g,c)
+        self.last_uploaded_gen=None;
+        true
     }
     pub(super) fn near_target(&self,p:Vec3,limit:f32)->bool {
         if let Some(c)=self.locked_tv_candidate() {return in_range(c,p,limit);}
@@ -110,9 +90,10 @@ impl TvState {
     }
     // Only a visible interaction for the TV in reach is eligible. Never force
     // a key at a distant prop, in a vehicle or while navigating another menu.
-    pub(super) fn can_use_remote(&self,g:&Game<'_>,now:u64)->bool {
+    pub(super) fn can_use_remote(&self,g:&Game<'_>,now:u64,selected:Option<&TvCandidate>)->bool {
         !self.own_menu_open && !self.plex_remote.prompt.busy() && !any_viper_menu_open(now) && capture::is_game_foreground()
-            && on_foot(g).is_some_and(|pos|self.near_target(pos,REACH))
+            && on_foot(g).is_some_and(|pos| selected.map_or_else(
+                || self.near_target(pos,REACH), |panel|in_range(panel,pos,REACH)))
     }
 }
 fn in_range(c:&TvCandidate,p:Vec3,limit:f32)->bool {

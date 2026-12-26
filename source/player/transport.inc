@@ -38,7 +38,7 @@ static void option_activate(void)
     } else if(u.popup==2) {
         if(!u.option)video_cycle_rate();
         else if(u.option==1){u.popup=0; checkpoint(PV_TIMELINE_STOPPED,0);start_stream(0,0);}
-        else if(u.option==2 && u.mode==CAST){u.popup=0;tv_settings_request();}
+        else if(u.option==2 && u.mode==CAST){u.popup=0;open_settings();}
         else if(u.next_ready==1 && u.option==2+(u.mode==CAST)){u.popup=0;advance();}
     }
 }

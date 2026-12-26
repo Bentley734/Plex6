@@ -174,26 +174,11 @@ static const char *quality(const struct ui *u)
 }
 #include "carousel.inc"
 #include "now_playing.inc"
+#include "picture_view.inc"
 static void player(struct ui *u,int native_width)
 {
     int ready=u->frame_ready && u->w && u->h;
     int failed=u->status.state==VIDEO_FAILED, ended=u->status.state==VIDEO_EOF;
-    if (native_width) {
-        // A wide movie already fits at 1:1. Copy the packed rows once and
-        // clear only the bars, leaving any odd row on the bottom.
-        unsigned top=((HEIGHT-u->h)/2)*WIDTH, count=u->h*WIDTH;
-        for (unsigned i=0;i<top;i++) px[i]=0xff000000u;
-        memcpy(px+top,u->pixels,count*sizeof *px);
-        for (unsigned i=top+count;i<WIDTH*HEIGHT;i++) px[i]=0xff000000u;
-    } else {
-        box(0,0,WIDTH,HEIGHT,0);
-        if (ready) {
-            int w=min(WIDTH,(int)(HEIGHT*u->w/u->h));
-            int h=max(1,(int)(w*u->h/u->w));
-            w=max(w,1);
-            picture(u->pixels,u->w,u->h,(WIDTH-w)/2,(HEIGHT-h)/2,w,h);
-        }
-    }
     if (!ready || failed || ended) {
         GdiFlush(); memcpy(px,scene,sizeof scene); glass(33,156,886,161,14,.9f);
         text(50,179,860,32,1,0,WHITE,u->selected.title);
@@ -203,6 +188,7 @@ static void player(struct ui *u,int native_width)
                                    "");
         return;
     }
+    video_picture(u,native_width,0);
     if (!u->paused && !u->controls && u->seek<0) return;
     playback_overlay(u);
 }
@@ -210,12 +196,14 @@ static void player(struct ui *u,int native_width)
 const uint8_t *draw(struct ui *u)
 {
     // The UI owns these opaque pixels until the next video_frame call.
-    int native_width=u->player && u->frame_ready && u->w==WIDTH && u->h && u->h<=HEIGHT;
+    int native_width=u->player && u->frame_ready && u->w==WIDTH && u->h && u->h<=HEIGHT &&
+        (u->picture.value[PIC_SCALE]!=SCALE_STRETCH || u->h==HEIGHT);
     int bare=native_width && u->status.state==VIDEO_PLAYING && !u->paused && !u->controls && u->seek<0;
-    if (bare && u->h==HEIGHT) return u->pixels;
+    if (bare && !u->settings && u->h==HEIGHT && !picture_filtered(&u->picture)) return u->pixels;
     if (!dc && !init()) return NULL;
     GdiFlush();
-    if (u->player) {
+    if (u->settings) picture_page(u);
+    else if (u->player) {
         player(u,native_width);
         if (bare) return (const uint8_t *)px;
     }

@@ -1,21 +1,36 @@
-Plex6 0.2.15 | Windows x64 | Vodka Continued 1.1.1
+Plex6 0.2.16 | Windows x64 | Vodka Continued 1.1.1
 
 Read README.md for the prerequisites, controls and troubleshooting.
 You need native mods enabled, VISE 0.9.8, VIper ABI 2, VLC 3 x64 in the
 default folder and access to a Plex Media Server over HTTPS.
 
-1. Extract all files into a short local folder. Close the game and Plex6.
+Close the game, Plex6 and Digamma TV before installing or restoring.
+
+New setup or Plex6 0.2.15 alone? Install Plex6 directly. If you want
+Digamma TV too, use portable VIper and install Digamma TV 0.1.5 afterward.
+Already using Digamma TV 0.1.0-0.1.4? Upgrade it to 0.1.5 FIRST, then run
+Plex6 setup. Keep both installers and their backups.
+
+1. Extract all files into a short local folder.
 2. Run Check installation.cmd and review the plan.
 3. Run Install Plex6.cmd. Keep this folder for restore.
-4. Approach Jason's TV and select Watch Plex6. The player starts for you.
+4. Face a compatible TV standing or seated. Press X for Watch Plex6.
 5. Enter the four characters on your TV at https://plex.tv/link.
 
-Click and release L3 while the remote is active to switch camera views.
-Press Y for TV Settings when browsing or playing. Use the on-screen controls.
-If the game broadcast is also audible, turn it off at the TV.
+On a combined prompt, X opens Plex6 and A plays Digamma. Release the
+sticks and triggers first. Click and release L3 to switch camera views
+with the remote active. If you hear the game broadcast, turn it off.
 
-Setup backs up the recognized stock VIper TV receiver before replacing it.
-Close the game and player and run Restore previous setup.cmd to roll back.
+Press Y in the library or during playback, or choose Settings.
+LB and RB switch between Picture (Plex6 video) and Shared TV (all apps).
+Use the D-pad to move up or down and adjust left or right. Turn on Glow
+for Exposure. Press A twice on Reset picture to restore the seven Plex6
+picture defaults. Press B or Y to go back.
+
+Run Restore previous setup.cmd to roll back this install. To undo both
+apps, restore them in reverse order. On a fresh Plex6-first setup, restore
+Digamma TV first. If Digamma TV was installed on Plex6 0.2.15, restore
+Plex6 first. See README.md for compatible TVs and troubleshooting.
 Your account and resume data stay private to your Windows profile.
 
 https://github.com/Bentley734/Plex6

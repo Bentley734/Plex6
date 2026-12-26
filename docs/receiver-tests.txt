@@ -1,23 +1,15 @@
-Plex6 0.2.15 receiver
+Plex6 0.2.16 and Digamma TV 0.1.5 receiver
 
-97 optimized Windows x64 tests passed. The two optional integration tests
-ran separately. The release passed the strict VIper PE check.
+119 optimized Windows x64 tests passed. Three integration tests ran
+separately. The release passed the strict VIper PE check.
 
-Seating and native prompt
-A set of low, offset player positions on both sides of Jason's TV passed
-the proximity check and fit inside the binding radius. A separate floor,
-excess lateral distance, distant positions and a camera facing away were
-rejected. The original broadcast power limit was checked separately.
-The existing VISE plugin in a test host accepted a single prompt selection
-with simulated seated geometry. Phone, overlay and menu suppression passed.
+The mock VISE host loaded the compiled prompt. Offline tests exercised
+the shared A and X label at seated reach, legacy mailboxes, duplicate
+suppression, input handoff and phone and menu guards. The player
+tests covered both settings tabs, value ranges, saved picture adjustments
+and controller input. The receiver rejected invalid or stale commands.
 
-Controls
-A short L3 click fired once on release. Tests covered a held input on entry,
-continued holds, loss of remote ownership, triggers, the former View button,
-mixed inputs and preservation of the L3 + R3 hold on other sources.
-
-Player and receiver
-The isolated startup test used the 0.2.14 player and verified launch, first
-frame, reuse, reconnect, another producer, shutdown and prompt guardrails.
-The game was kept closed. The actual seat location, camera transitions and
-physical controller have not been tested in game.
+Temporary profiles exercised startup, first frame, reuse, reconnect,
+Plex6 to Digamma and back, shutdown and cleanup. No game was launched.
+Live seat positions and physical controller behavior still need in-game
+verification on this build.

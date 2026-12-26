@@ -16,9 +16,9 @@ int tv_publish(const uint8_t *packed_opaque_bgra);
 /* Poll regularly while paused, too. Focus is VIper's Focus / Emulator Pass-Through. */
 int tv_focused(void);
 int tv_connected(void);
-/* Queue one TV settings request. Repeated requests coalesce until read.
- * Returns zero unless this session currently holds the remote. */
-int tv_request_settings(void);
+/* Optional TV settings extension. Only available with fresh receiver focus. */
+int tv_read_options(int *values);
+int tv_set_option(unsigned option, int value);
 /* True once a reader heartbeat was observed on this mapping, even with the TV off. */
 int tv_reader_seen(void);
 /* Only the Plex6 receiver supplies a focused screen rectangle. */

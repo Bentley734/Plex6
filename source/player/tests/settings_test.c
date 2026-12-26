@@ -22,6 +22,12 @@ static void press(WORD buttons, BYTE trigger)
     now+=50;
     controls();
 }
+static void tap(WORD button)
+{
+    press(0,0);
+    press(button,0);
+    press(0,0);
+}
 int main(void)
 {
     wchar_t dir[MAX_PATH];
@@ -36,6 +42,9 @@ int main(void)
     words[160/4]=42;
     words[176/4]=words[180/4]=1;
     volatile LONG *request=words+220/4;
+    wcscpy(state_dir,dir);
+    load_picture();
+    assert(picture_valid(&u.picture));
     u.auth.phase=READY;
     u.mode=CAST;
     u.connected=u.tv_focus=1;
@@ -54,23 +63,62 @@ int main(void)
         assert(!*request);
         press(0,0);
         press(triangle,0);
-        assert(*request==1 && !u.popup && u.high==1 && u.paused==(i==2));
-        *request=0;
+        assert(!*request && u.settings && !u.tv_options && !u.popup && u.high==1 && u.paused==(i==2));
         for (int j=0;j<15;j++) press(triangle,0);
-        assert(!*request);
+        assert(!*request && u.settings);
+        tap(XINPUT_GAMEPAD_B);
+        assert(!u.settings && u.player==(i!=0) && u.paused==(i==2));
     }
+    words[240/4]=0x31565450;
+    words[244/4+TV_FPS]=24;
+    words[244/4+TV_BRIGHT]=100;
+    tap(triangle);
+    assert(u.settings && u.tv_options && !u.settings_tab);
+    for (int i=0;i<PIC_RESET;i++) {
+        assert(u.settings_row==i);
+        tap(XINPUT_GAMEPAD_DPAD_RIGHT);
+        load_picture();
+        assert(!u.picture_error && u.picture.value[i]==picture_defaults.value[i]+picture_step[i]);
+        tap(XINPUT_GAMEPAD_DPAD_DOWN);
+    }
+    tap(XINPUT_GAMEPAD_A);
+    assert(u.confirm_reset);
+    tap(XINPUT_GAMEPAD_DPAD_UP);
+    assert(!u.confirm_reset && u.picture.value[PIC_TEMP]==11);
+    tap(XINPUT_GAMEPAD_DPAD_DOWN);
+    tap(XINPUT_GAMEPAD_A);
+    tap(XINPUT_GAMEPAD_A);
+    load_picture();
+    assert(!memcmp(&u.picture,&picture_defaults,sizeof u.picture));
+    tap(XINPUT_GAMEPAD_RIGHT_SHOULDER);
+    assert(u.settings_tab && u.settings_row==0);
+    const int expected[]={1,1,110,1,30,1,1,1,1,1,1,1,1};
+    for (int i=0;i<TV_OPTION_COUNT;i++) {
+        assert(u.settings_row==i);
+        tap(XINPUT_GAMEPAD_DPAD_RIGHT);
+        assert(words[300/4+i]==expected[i]+1 && !*request);
+        words[300/4+i]=0;
+        words[244/4+i]=expected[i];
+        refresh_tv_options();
+        assert(u.tv_value[i]==expected[i]);
+        tap(XINPUT_GAMEPAD_DPAD_DOWN);
+    }
+    tap(XINPUT_GAMEPAD_LEFT_SHOULDER);
+    assert(!u.settings_tab && u.settings_row==0 && u.player);
+    tap(triangle);
+    assert(!u.settings && !*request);
     press(0,0);
     words[180/4]=0;
     press(triangle,0); // Receiver focus dropped since the previous tick.
-    assert(!*request);
+    assert(!u.settings && !*request);
     u.tv_focus=0;
     words[180/4]=1;
     press(0,0);press(triangle,0);
-    assert(!*request);
+    assert(!u.settings && !*request);
     assert(UnmapViewOfFile((const void*)words));
     CloseHandle(mapping);
     CloseHandle(file);
     tv_close();
-    puts("Triangle passed: library, hidden playback, pause, popup, held input, R2 and focus loss.");
+    puts("In-app settings passed for Y, B, tabs, picture storage, TV options, R2, held input and focus loss.");
     return 0;
 }

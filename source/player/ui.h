@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "video_player.h"
 #include "link.h"
+#include "picture.h"
 enum { WIDTH=960, HEIGHT=540, COVER=224, COVER_BYTES=COVER*COVER*4 };
 enum shelf { LIBRARIES, MOVIES, SHOWS, SEASONS, EPISODES, WATCH, SEARCH };
 struct location {
@@ -11,6 +12,9 @@ struct location {
     struct pv_item parent;
 };
 struct ui {
+    struct picture_options picture;
+    int settings, settings_tab, settings_row, confirm_reset, picture_error, tv_options;
+    int tv_value[TV_OPTION_COUNT];
     struct link_view auth;
     struct location stack[4];
     int mode, choice, connected, tv_focus, controls, alternate_dir;

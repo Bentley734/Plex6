@@ -1,4 +1,4 @@
-// Plex6 0.2.14 • standalone Windows host for the VIper TV surface.
+// Plex6 0.2.16 • standalone Windows host for the VIper TV surface.
 // Navigation and checkpoints adapted from Bentley734's Netsix PC, 2026-12-25.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -181,6 +181,8 @@ static void choose_folder(void)
     pad_reset=dirty=1;
 }
 
+#include "pad_buttons.h"
+#include "picture_input.inc"
 static int start(int mode)
 {
     if ((mode==CAST || mode==SIGNAL_TEST) && !connect_surface()) return 0;
@@ -190,6 +192,7 @@ static int start(int mode)
         }
         if (!*tv_client_id()) { warning(L"Cannot create a device ID."); return 0; }
         preferences(0);
+        load_picture();
         u.depth=0; u.stack[0]=(struct location){0};
         if (probing==1) { if (!fixture(&cfg)) return 0; pv_resume_load(resume_path,&store); refresh(); }
         else account(0);
@@ -224,6 +227,7 @@ static void blank(void)
 
 static void leave(void)
 {
+    u.settings=0;
     if (u.player) close_video(0);
     catalog_cancel();
     link_cancel(&u.auth);
@@ -233,20 +237,12 @@ static void leave(void)
     pad_reset=dirty=1;
 }
 
-#include "pad_buttons.h"
-static void tv_settings_request(void)
-{
-    if (u.mode==CAST && tv_request_settings()) {
-        u.popup=u.rail=0;
-        pad_reset=dirty=1;
-    }
-}
 #include "transport.inc"
 static void rail_action(int index)
 {
     u.rail=0;
     u.rail_index=index;
-    if(index==4){ if(u.mode==CAST) tv_settings_request(); else account(1); return; }
+    if(index==4){ if(u.mode==CAST) open_settings(); else account(1); return; }
     if(index==1){ u.search_open=1; u.letter=0; return; }
     u.stack[0]=(struct location){.row=index==2?1:0};
     u.depth=index==3;
@@ -293,8 +289,9 @@ static void search_key(unsigned key)
 }
 static void navigate(unsigned key)
 {
+    if (u.settings) { settings_key(key); return; }
     if (key==TV_SETTINGS) {
-        if (has_tv_settings(&u)) tv_settings_request();
+        open_settings();
         return;
     }
     dirty=1;
@@ -382,13 +379,13 @@ static unsigned controller_buttons(int reset)
     XINPUT_STATE s;
     DWORD lost=slot;
     if (slot<XUSER_MAX_COUNT) {
-        if (XInputGetState(slot,&s)==ERROR_SUCCESS) return sample_buttons(&s.Gamepad,u.player,has_tv_settings(&u));
+        if (XInputGetState(slot,&s)==ERROR_SUCCESS) return sample_buttons(&s.Gamepad,u.player&&!u.settings,has_tv_settings(&u));
         slot=XUSER_MAX_COUNT;
     } else if (!reset && now<retry_at) return 0;
     for (DWORD i=0;i<XUSER_MAX_COUNT;i++) {
         if (i==lost || XInputGetState(i,&s)!=ERROR_SUCCESS) continue;
         slot=i;
-        return sample_buttons(&s.Gamepad,u.player,has_tv_settings(&u));
+        return sample_buttons(&s.Gamepad,u.player&&!u.settings,has_tv_settings(&u));
     }
     retry_at=now+400;
     return 0;
@@ -449,7 +446,7 @@ static int tick(void)
             u.pad=1;
             if (u.player) { u.action=2; wake_controls(); }
         }
-        if (!focused) u.popup=0;
+        if (!focused) u.popup=u.settings=0;
         pad_reset=1;
         u.connected=connected; u.tv_focus=focused;
         dirty=1;
@@ -472,6 +469,7 @@ static int tick(void)
         }
         if (u.player) poll_player();
     }
+    if (u.settings) refresh_tv_options();
     if (!probing) controls();
     int visible=u.player && !stopped && (u.paused || u.popup || u.seek>=0 || now<controls_until);
     if (u.controls!=visible) { u.controls=visible; dirty=1; }
@@ -594,6 +592,7 @@ static void click_at(HWND h, LPARAM pos)
     int x=((int)LOWORD(pos)-(r.right-w)/2)*WIDTH/w;
     int y=((int)HIWORD(pos)-(r.bottom-ht)/2)*HEIGHT/ht;
     if (x<0 || x>=WIDTH || y<0 || y>=HEIGHT) return;
+    if (u.settings) { settings_click(x,y); return; }
     if (u.pad && has_tv_settings(&u)) {
         if (u.player && u.controls && x>=241 && x<400 && y>=512) {
             navigate(TV_SETTINGS);

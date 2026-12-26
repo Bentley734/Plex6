@@ -1,16 +1,17 @@
-Plex6 0.2.15 for Windows x64
+Plex6 0.2.16 for Windows x64
 Bentley734 | 26 December 2026
 
 The Plex6 code is distributed under the GNU General Public License,
 version 3 or later. See LICENSE. The Windows package includes corresponding
 source, build instructions, tests and notices. Retain the upstream notices.
 
-This release combines the 0.2.15 receiver, the 0.2.14 player, the 0.2.10
-native prompt and the 0.2.7 Windows prompt reader. It adds a seated
-interaction range, TV view on selection, an L3 camera toggle and a public
-installer with backup and restore. The player and its artwork credits are
-documented in source/player/NOTICE.txt. The artwork and logos are supplied
-separately from the code license. All marks belong to their owners.
+This release includes the Plex6 0.2.16 player, the TV receiver shared
+with Digamma TV 0.1.5, the 0.2.10 native prompt and the 0.2.7 Windows
+prompt reader. It adds in-app picture and receiver controls, support for
+more TV models and a combined prompt with the optional Digamma TV mod.
+The player and its artwork credits are documented in source/player/NOTICE.txt.
+The artwork and logos are supplied separately from the code license.
+All marks belong to their owners.
 
 The receiver modifies VIper Community In-Game TV 0.1.17 and uses a
 project-local build of four VIper SDK crates. See source/receiver/NETSIX.md,

@@ -1,4 +1,4 @@
-// Plex6 focused picture. SPDX-License-Identifier: GPL-3.0-or-later
+// Focused TV picture. SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use viper::camera::CameraView;
 use viper::textures::ImageRect;
@@ -6,9 +6,19 @@ use vsrf::PlexStats;
 use tv_target::{is_raycast_occluded, project_tv_front_screen_sized, stabilize_projected_rect,
                 MODEL_JASON_LIVING_ROOM_TV};
 
-// Like the Netsix phone bridge, use a single opaque 8-bit RGB texture for a
-// completed generation. Its second consumer is the UI, not a second upload.
-// The normal 3D screen stays attached for the camera blend and fallback.
+// Both apps stay on the TV material throughout the camera blend. Only the
+// measured living-room mesh needs a square texture with a padded upper area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NativePanel {
+    Off,
+    Rectangular,
+    Square,
+}
+
+impl NativePanel {
+    pub(super) fn active(self) -> bool { self != Self::Off }
+}
+
 #[derive(Default)]
 pub(super) struct Picture {
     eligible_at: u64,
@@ -16,6 +26,7 @@ pub(super) struct Picture {
     check_at: u64,
     clear: bool,
     playback: Option<PlaybackWindow>,
+    settle_at: Option<u64>,
 }
 
 // Only compare counters within an uninterrupted interval of active playback.
@@ -56,8 +67,24 @@ fn pack_rect(r: ImageRect, (sw, sh): (f32, f32)) -> u64 {
 }
 
 impl Picture {
+    // Digamma publishes a static menu only once per input. After a quiet
+    // interval, fill the other half of the TV's double buffer as well.
+    // A newer frame supersedes this one before any extra work is done.
+    pub(super) fn settle_due(&self, now: u64) -> bool {
+        self.settle_at.is_some_and(|at| now >= at)
+    }
+
+    pub(super) fn panel_uploaded(&mut self, now: u64, new_digamma_frame: bool) {
+        self.settle_at = new_digamma_frame.then(|| now.saturating_add(75));
+    }
+
     pub(super) fn arm(&mut self, now: u64, blend: u32) {
-        *self = Self { eligible_at: now.saturating_add(blend as u64 + 140), ..Self::default() };
+        // Switching camera does not invalidate a pending static menu upload.
+        *self = Self {
+            eligible_at: now.saturating_add(blend as u64 + 140),
+            settle_at: self.settle_at,
+            ..Self::default()
+        };
     }
 
     fn observe(&mut self, now: u64, stats: Option<PlexStats>, seq: Option<u64>) -> Option<Rates> {
@@ -120,16 +147,25 @@ impl Picture {
 }
 
 impl TvState {
-    pub(super) fn jason_room(&self) -> bool {
-        self.use_glass(self.locked_tv_candidate().is_some_and(|c| native_prompt::jason(c.model_hash, c.world_center)))
+    pub(super) fn native_panel(&self) -> NativePanel {
+        self.locked_tv_candidate().map_or(NativePanel::Off, |c| self.panel_for(c))
     }
 
-    fn use_glass(&self, jason: bool) -> bool {
-        jason && self.plex_active && self.cfg.source == TvSource::Vsrf && !self.focus_mode
+    fn panel_for(&self, c: &TvCandidate) -> NativePanel {
+        if !self.plex_active || self.cfg.source != TvSource::Vsrf || !c.is_confirmed_tv() {
+            NativePanel::Off
+        } else if c.model_hash == MODEL_JASON_LIVING_ROOM_TV {
+            NativePanel::Square
+        } else {
+            NativePanel::Rectangular
+        }
     }
 
-    pub(super) fn room_tag(&self, room: bool) -> u32 {
-        if room { (1 << 22) | ((self.cfg.plex6_room_ev as u32) << 23) } else { 0 }
+    fn room_tag(&self, panel: NativePanel) -> u32 {
+        if !panel.active() { return 0; }
+        // Changing TV meshes must also refresh a paused frame at the same EV.
+        (1 << 22) | ((self.cfg.plex6_room_ev as u32) << 23)
+            | (((panel == NativePanel::Square) as u32) << 26)
     }
 
     pub(super) fn plex_picture(&self) -> bool {
@@ -138,18 +174,31 @@ impl TvState {
     }
 
     pub(super) fn use_phone_picture(&self) -> bool {
-        // The close-up is composited after scene lighting. The glass in
-        // the room needs its own light, even when the remote is active.
-        self.focus_mode && self.plex_picture()
+        self.overlay_for_panel(self.native_panel())
     }
 
-    pub(super) fn glow_tag(&self) -> u32 {
+    // The depth-tested material stays live, including during transitions.
+    // Only a focused, running emulator can request a second post-TAA pass.
+    pub(super) fn motion_for_panel(&self, panel: NativePanel) -> bool {
+        self.digamma_active() && self.vsrf_frame.motion && self.focus_mode
+            && self.cfg.source == TvSource::Vsrf && self.cfg.pip == PipMode::Off && panel.active()
+    }
+
+    fn overlay_for_panel(&self, panel: NativePanel) -> bool {
+        // A HUD rectangle cannot be partially obscured by objects in the
+        // room. Let the game's depth buffer resolve the entire screen.
+        self.focus_mode && self.plex_picture() && !panel.active() && !self.digamma_active()
+    }
+
+    pub(super) fn glow_tag(&self, panel: NativePanel) -> u32 {
         ((self.cfg.emissive_glow as u32) << 16)
-            | ((self.use_phone_picture() as u32) << 20)
+            | ((self.overlay_for_panel(panel) as u32) << 20)
             | ((self.plex_picture() as u32) << 21)
+            | self.room_tag(panel)
     }
 
     pub(super) fn hide_plex_picture(&mut self, g: &Game<'_>) {
+        self.motion.hide();
         self.vsrf.publish_plex_rect(0);
         self.plex_picture.hidden();
         self.surface.hide_world_screen(g);
@@ -161,18 +210,30 @@ impl TvState {
         let ready = self.last_uploaded_gen.is_some_and(|(source, seq, _, generation)| {
             source == TvSource::Vsrf.index() as u8 && seq != 0 && generation == self.surface.generation()
         });
-        if !ready || !self.focus_mode || self.cfg.pip != PipMode::Off
+        let motion = self.motion_for_panel(self.native_panel());
+        if !ready || !(self.use_phone_picture() || motion) || self.cfg.pip != PipMode::Off
             || self.focus_cam.is_none() || self.plex_picture.eligible_at == 0
             || now < self.plex_picture.eligible_at
         {
             self.hide_plex_picture(g);
             return;
         }
-        let stage = current_ui_stage_size();
+        let stage = if motion { self.motion.size(current_ui_stage_size()) } else { current_ui_stage_size() };
         let Some(rect) = self.plex_rect(g, now, cam, stage) else {
             self.hide_plex_picture(g);
             return;
         };
+        if motion {
+            // VISE, like the phone renderer, takes opaque RGBA and draws it
+            // on the script thread. A missing plugin leaves the TV intact.
+            if self.motion.show(now, &self.vsrf_frame, rect, stage) {
+                if self.plex_picture.last_rect.is_none() {
+                    viper::log!("Digamma TV: sending focused game to VISE at {:.0}x{:.0}",rect.width,rect.height);
+                }
+                self.plex_picture.last_rect = Some(rect);
+            }
+            return;
+        }
         if self.plex_picture.last_rect != Some(rect) || !self.surface.world_screen_visible() {
             // Wait for the UI texture dictionary to become ready before caching
             // the rectangle. Frame changes then only swap the existing texture.
@@ -196,15 +257,55 @@ impl TvState {
         if !c.is_confirmed_tv() || binding.is_backface_blanked() {return None;}
         let rect = focus_panel(cam, c.world_center, self.resolved_front_normal,
             c.width_m(), c.height_m(), c.model_hash, stage)?;
+        let motion = self.motion_for_panel(self.panel_for(c));
+        let normal = self.resolved_front_normal;
         let state = &mut self.plex_picture;
         let clear = state.sightline(now, || {
+            if motion {
+                return panel_visible(c, normal, |point| {
+                    g.raycast(cam.position, point, Hits::MAP | Hits::OBJECTS | Hits::PEDS, None)
+                        .is_ok_and(|hit| hit.is_none_or(|h| {
+                            at_panel(c, h.entity.map(|e| e.address()), h.position.distance(point))
+                        }))
+                });
+            }
             g.raycast(cam.position, c.world_center,
                 Hits::MAP | Hits::OBJECTS | Hits::PEDS, None).is_ok_and(|hit| {
                     !is_raycast_occluded(cam.position, c.world_center, hit.map(|h| h.position))
                 })
         });
+        if motion && !clear && state.last_rect.is_some() {
+            viper::log!("Digamma TV: foreground obstruction, staying on the TV material");
+        }
         clear.then(|| stabilize_projected_rect(state.last_rect, rect))
     }
+}
+
+fn at_panel(c: &TvCandidate, entity: Option<usize>, distance: f32) -> bool {
+    if let Some(ptr) = entity {
+        return ptr == c.entity_ptr
+            || c.companion.as_ref().is_some_and(|s| s.entity_ptr == ptr)
+            || distance < 0.035;
+    }
+    // Static collision can be the front of the cabinet itself. The target
+    // plane is 2 cm ahead of its centre. Keep a small tolerance for the glass.
+    let depth = c.depth_m() * 0.5 - tv_target::TV_FRONT_PLANE_OFFSET_M;
+    distance < (depth + 0.035).clamp(0.035, 0.12)
+}
+
+// A single ray through the centre misses table props along the bottom.
+// Probe the whole projected surface, bottom first, stopping on any obstruction.
+fn panel_visible(c: &TvCandidate, normal: Vec3, mut clear: impl FnMut(Vec3) -> bool) -> bool {
+    let (_, [tl, tr, bl, br]) = tv_target::tv_front_bezel_corners(
+        c.world_center, normal, c.width_m(), c.height_m());
+    for y in [0.99, 0.78, 0.5, 0.25, 0.02] {
+        let left = tl + (bl - tl) * y;
+        let right = tr + (br - tr) * y;
+        for x in [0.5, 0.25, 0.75, 0.04, 0.96] {
+            if !clear(left + (right - left) * x) { return false; }
+        }
+    }
+    true
 }
 
 fn focus_panel(cam: CameraView, center: Vec3, normal: Vec3, width: f32, height: f32,
@@ -331,19 +432,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_plex_camera_bypasses_room_light_even_on_a_paused_frame() {
+    fn unbound_plex_keeps_the_previous_picture_settings() {
         let mut tv = TvState::new(TvConfig::default());
         tv.cfg.source = TvSource::Vsrf;
         tv.focus_mode = true;
         assert!(!tv.use_phone_picture());
-        let generic = tv.glow_tag();
+        let generic = tv.glow_tag(NativePanel::Off);
         tv.plex_active = true;
         assert!(tv.use_phone_picture());
         assert!(tv.active_hdr_lut().is_none());
-        let camera = (3, 21, tv.glow_tag(), 1);
+        let camera = (3, 21, tv.glow_tag(NativePanel::Off), 1);
         tv.focus_mode = false;
         assert!(!tv.use_phone_picture());
-        let room = (3, 21, tv.glow_tag(), 1);
+        let room = (3, 21, tv.glow_tag(NativePanel::Off), 1);
         assert_ne!(room.2, generic);
         assert!(should_upload_frame_gen(Some(camera), room, false));
         assert!(should_upload_frame_gen(Some(room), camera, false));
@@ -382,35 +483,126 @@ mod tests {
         assert!(focus_panel(angled,c,n,1.25,0.77,0,(2560.,720.)).is_none());
     }
 
+    fn test_panel(model_hash: u64, center: Vec3) -> TvCandidate {
+        TvCandidate {
+            model_hash, pos: center, world_center: center, world_extents: [1.25, 0.19, 0.77],
+            screen_normal: Vec3::new(0., 1., 0.), has_canonical_front: true,
+            entity_ptr: 0, pool_type: tv_target::POOL_OBJECT, drawable: 0, shader_group: 0,
+            shader_count: 7, distance: 2.0, has_emissive_companion: true,
+            has_screen_glass_shader: true, companion: None, score: 0.,
+        }
+    }
+
     #[test]
-    fn room_mapping_and_light_are_exclusive_to_jason_and_refresh_paused_frames() {
+    fn foreground_props_suppress_motion_pass_even_with_a_clear_centre() {
+        let c = test_panel(MODEL_JASON_LIVING_ROOM_TV, Vec3::new(0.,0.,1.));
+        assert!(at_panel(&c, None, 0.08));
+        assert!(at_panel(&c, Some(c.entity_ptr), 0.15));
+        assert!(!at_panel(&c, Some(123), 0.08));
+        assert!(!at_panel(&c, None, 0.15));
+        assert!(panel_visible(&c, c.screen_normal, |_| true));
+        assert!(!panel_visible(&c, c.screen_normal, |p| !(p.z < 0.8 && p.x < -0.2)));
+        assert!(!panel_visible(&c, c.screen_normal, |_| false));
+    }
+
+    #[test]
+    fn post_taa_pass_is_limited_to_focused_digamma_gameplay() {
         let mut tv = TvState::new(TvConfig::default());
-        assert!(!tv.use_glass(true));
         tv.cfg.source = TvSource::Vsrf;
-        assert!(!tv.use_glass(true));
+        tv.cfg.pip = PipMode::Off;
         tv.plex_active = true;
-        assert!(!tv.use_glass(false));
-        assert!(tv.use_glass(true));
+        tv.vsrf.app = vsrf::App::Digamma;
+        tv.focus_mode = true;
+        assert!(!tv.motion_for_panel(NativePanel::Square));
+        tv.vsrf_frame.motion = true;
+        assert!(tv.motion_for_panel(NativePanel::Square));
+        assert!(tv.motion_for_panel(NativePanel::Rectangular));
+        assert!(!tv.motion_for_panel(NativePanel::Off));
+        tv.focus_mode = false;
+        assert!(!tv.motion_for_panel(NativePanel::Square));
+        tv.focus_mode = true;
+        tv.vsrf.app = vsrf::App::Plex;
+        assert!(!tv.motion_for_panel(NativePanel::Square));
+    }
+
+    #[test]
+    fn native_mapping_follows_the_mesh_and_exposure_follows_both_apps() {
+        let mut tv = TvState::new(TvConfig::default());
+        let home = test_panel(MODEL_JASON_LIVING_ROOM_TV, tv_target::JASON_TV_WORLD_CENTER);
+        let elsewhere = Vec3::new(2001., 1589., 26.);
+        let repeated = test_panel(MODEL_JASON_LIVING_ROOM_TV, elsewhere);
+        let hotel = test_panel(tv_target::MODEL_HOTEL_TV, elsewhere);
+        let generic = test_panel(0x1234, elsewhere);
+        tv.cfg.source = TvSource::Vsrf;
+        assert_eq!(tv.panel_for(&home), NativePanel::Off);
+        tv.plex_active = true;
+        let unconfirmed = TvCandidate { has_emissive_companion: false, ..generic.clone() };
+        assert_eq!(tv.panel_for(&unconfirmed), NativePanel::Off);
         assert_eq!(tv.cfg.plex6_room_ev, 4);
         let neutral = tv.plex_room_lut;
-        let frame = |s: &TvState| (3, 66, s.glow_tag() | s.room_tag(s.use_glass(true)), 2);
-        let room = frame(&tv);
+        let frame = |s: &TvState, c: &TvCandidate| (3, 66, s.glow_tag(s.panel_for(c)), 2);
+        let room = frame(&tv, &home);
+        let rectangular = frame(&tv, &hotel);
+        assert!(should_upload_frame_gen(Some(room), rectangular, false));
         tv.cfg.plex6_room_ev = 5;
         tv.ensure_hdr_lut();
-        assert!(should_upload_frame_gen(Some(room), frame(&tv), false));
+        assert!(should_upload_frame_gen(Some(room), frame(&tv, &home), false));
+        assert!(should_upload_frame_gen(Some(rectangular), frame(&tv, &hotel), false));
         assert_eq!(tv.plex_room_lut, neutral);
-        assert!(tv.jason_lut[128] > neutral[128]);
-        tv.focus_mode = true;
-        assert!(!tv.use_glass(true));
-        let close_up = frame(&tv);
-        assert!(should_upload_frame_gen(Some(room), close_up, false));
+        assert!(tv.panel_lut[128] > neutral[128]);
+        for app in [vsrf::App::Plex, vsrf::App::Digamma] {
+            tv.vsrf.app = app;
+            for (c, expected) in [
+                (&home, NativePanel::Square), (&repeated, NativePanel::Square),
+                (&hotel, NativePanel::Rectangular), (&generic, NativePanel::Rectangular),
+            ] {
+                tv.focus_mode = false;
+                let paused = frame(&tv, c);
+                for focus in [false, true] {
+                    tv.focus_mode = focus;
+                    let panel = tv.panel_for(c);
+                    assert_eq!(panel, expected);
+                    assert!(!tv.overlay_for_panel(panel));
+                    assert_eq!(tv.lut_for_panel(panel), &tv.panel_lut);
+                    assert_eq!(frame(&tv, c), paused);
+                }
+            }
+        }
         tv.cfg.plex6_room_ev = 0;
         tv.ensure_hdr_lut();
-        assert_eq!(frame(&tv), close_up);
-        assert_eq!(tv.jason_lut, neutral);
+        assert_eq!(tv.panel_lut, neutral);
         tv.focus_mode = false;
         tv.cfg.source = TvSource::Channel;
-        assert!(!tv.use_glass(true));
+        assert_eq!(tv.panel_for(&home), NativePanel::Off);
+        assert_eq!(tv.panel_for(&hotel), NativePanel::Off);
+    }
+
+    #[test]
+    fn static_selection_reaches_both_buffers_once_and_video_never_waits() {
+        let mut p = Picture::default();
+        let mut buffers = [0; 2];
+        let mut front = 0;
+        for seq in 1..=8 {
+            let t = seq * 200;
+            assert!(!p.settle_due(t));
+            front ^= 1;
+            buffers[front] = seq;
+            p.panel_uploaded(t, true);
+            p.arm(t + 10, 200);
+            assert!(!p.settle_due(t + 50));
+            assert!(p.settle_due(t + 75));
+            front ^= 1;
+            buffers[front] = seq;
+            p.panel_uploaded(t + 75, false);
+            assert_eq!(buffers, [seq; 2]);
+            assert!(!p.settle_due(t + 160));
+        }
+        for t in (2000..4000).step_by(34) {
+            assert!(!p.settle_due(t));
+            p.panel_uploaded(t, true);
+        }
+        p.panel_uploaded(4000, false);
+        assert!(!p.settle_due(5000));
     }
 
     #[test]

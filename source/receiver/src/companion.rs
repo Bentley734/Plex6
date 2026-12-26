@@ -1,7 +1,7 @@
 // Plex6 0.2.6. Only the installed per-user player and prompt reader can run.
 // No shell, PATH search, configurable command, login task or inherited handles.
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{format, win32, String, Vec};
+use super::{format, win32, String, Vec, vsrf::App};
 use core::{ffi::c_void, mem::size_of, ptr::null};
 
 type Handle = *mut c_void;
@@ -116,14 +116,22 @@ pub(super) fn request(allow_start:bool) -> Launch {
         return Launch::Existing;
     }
     if !allow_start {return Launch::Busy;}
-    launch_installed(false)
+    launch_installed(false, App::Plex)
+}
+
+pub(super) fn request_app(app:App, allow_start:bool) -> Launch {
+    match app {
+        App::Plex => request(allow_start),
+        App::Digamma if !allow_start => Launch::Existing,
+        App::Digamma => launch_installed(false,app),
+    }
 }
 
 pub(super) fn inspect_prompt() -> Option<Child> {
-    if let Launch::Started(child)=launch_installed(true) {Some(child)} else {None}
+    if let Launch::Started(child)=launch_installed(true, App::Plex) {Some(child)} else {None}
 }
 
-fn launch_installed(prompt:bool) -> Launch {
+fn launch_installed(prompt:bool, app: App) -> Launch {
     let close=api!("CloseHandle",Close);
     let Some(image)=host_image() else { return Launch::Failed; };
     let Some(runner)=installed_runner(&image) else {return Launch::WrongRunner;};
@@ -133,7 +141,10 @@ fn launch_installed(prompt:bool) -> Launch {
     if n==0||n>=buf.len(){return Launch::Failed;}
     let Ok(local)=String::from_utf16(&buf[..n]) else {return Launch::Failed;};
     let Some(folder)=installed_dir(&local,runner) else {return Launch::WrongRunner;};
-    let name=if prompt {"Plex6Prompt.exe"} else {"Plex6.exe"};
+    let (folder,name)=match app {
+        App::Plex => (folder,if prompt {"Plex6Prompt.exe"} else {"Plex6.exe"}),
+        App::Digamma => (format!("{runner}\\mods\\Digamma-Desktop"),"DigammaTV.exe"),
+    };
     let file=format!("{folder}\\{name}");
     let path=wide(&file);
     let dir=wide(&folder);
@@ -142,18 +153,22 @@ fn launch_installed(prompt:bool) -> Launch {
     if unsafe{attrs(dir.as_ptr())}&0x410!=0x10 || unsafe{attrs(path.as_ptr())}&0x410!=0 {
         return Launch::Missing;
     }
-    let surface=wide(&format!("{}\\tv_surface.shm",runner.trim_end_matches('\\')));
+    if app==App::Digamma && unsafe{attrs(wide(&format!("{runner}\\mods")).as_ptr())}&0x410!=0x10 {
+        return Launch::Missing;
+    }
+    let surface=wide(&format!("{runner}\\{}",app.surface()));
     if !prompt && unsafe{attrs(surface.as_ptr())}!=u32::MAX {return Launch::Busy;}
     let get_pid=api!("GetCurrentProcessId",unsafe extern "system" fn()->u32);
     let pid=unsafe{get_pid()};
     let mut args=if prompt {wide(&format!("\"{file}\" {pid}"))}
+        else if app==App::Digamma {wide(&format!("\"{file}\" --tv {pid}"))}
         else {wide(&format!("\"{file}\" --from-tv {pid}"))};
     let create=api!("CreateProcessW",Create);
     let wait=api!("WaitForSingleObject",Wait);
     let mut start:StartupInfo=unsafe{core::mem::zeroed()};
     start.cb=size_of::<StartupInfo>() as u32;
     start.flags=1;  // STARTF_USESHOWWINDOW
-    start.show=if prompt {0} else {7}; // SW_HIDE or SW_SHOWMINNOACTIVE
+    start.show=if prompt || app==App::Digamma {0} else {7}; // SW_HIDE or SW_SHOWMINNOACTIVE
     let mut pi:ProcessInfo=unsafe{core::mem::zeroed()};
     // Explicit executable path and working directory. No user-supplied arguments.
     if unsafe{ create(path.as_ptr(),args.as_mut_ptr(),null(),null(),0,0,null(),dir.as_ptr(),&start,&mut pi) }==0 {

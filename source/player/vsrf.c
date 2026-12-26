@@ -15,7 +15,8 @@ enum {
     PRODUCER_STATE = 140, PRODUCER_PID = 144, PRODUCER_HEARTBEAT = 152,
     READER_HEARTBEAT = 160, VISIBLE = 176, FOCUS = 180, PUBLISHED = 184,
     PRODUCER_TAG = 192, GAME_PID = 196, PANEL_RECT = 200,
-    PANEL_FRAMES = 208, VIDEO_FRAMES = 212, VIDEO_MODE = 216, SETTINGS_REQUEST = 220,
+    PANEL_FRAMES = 208, VIDEO_FRAMES = 212, VIDEO_MODE = 216,
+    TV_CAPS = 240, TV_ACTUAL = 244, TV_REQUEST = 300, TV_PROTOCOL = 0x31565450,
     DIRTY = 4, LIVE_MS = 3000, INPUT_MS = 500
 };
 _Static_assert(sizeof(void *) == 8 && sizeof(LONG) == 4, "Build for Win64");
@@ -139,13 +140,28 @@ static int active(uint64_t timeout_ms) {
 int tv_connected(void) { return active(LIVE_MS); }
 int tv_focused(void) { return active(INPUT_MS) && read32(FOCUS) == 1; }
 
-int tv_request_settings(void) {
-    if (!tv_focused()) return 0;
-    swap32(SETTINGS_REQUEST, 1);
-    /* The receiver can withdraw focus between our first check and the write. */
-    if (tv_focused()) return 1;
-    swap32(SETTINGS_REQUEST, 0);
+#include "picture.h"
+static int tv_options_ready(void) {
+    return tv_focused() && read32(TV_CAPS)==TV_PROTOCOL;
+}
+int tv_read_options(int *values) {
+    if (!tv_options_ready()) return 0;
+    for (int i=0;i<TV_OPTION_COUNT;i++) {
+        int pending=read32(TV_REQUEST+4*i);
+        int v=pending>0 ? pending-1 : read32(TV_ACTUAL+4*i);
+        values[i]=v>=tv_min[i] && v<=tv_max[i] ? v : tv_min[i];
+    }
+    return 1;
+}
+int tv_set_option(unsigned option, int value) {
+    if (option>=TV_OPTION_COUNT || value<tv_min[option] || value>tv_max[option] || !tv_options_ready()) return 0;
+    swap32(TV_REQUEST+4*option, value+1);
+    if (tv_options_ready()) return 1;
+    swap32(TV_REQUEST+4*option, 0);
     return 0;
+}
+static void clear_options(void) {
+    for (int i=0;i<TV_OPTION_COUNT;i++) swap32(TV_REQUEST+4*i,0);
 }
 
 uint64_t tv_panel_bounds(uint32_t *game) {
@@ -182,7 +198,7 @@ int tv_publish(const uint8_t *packed_opaque_bgra) {
     if (tv.back >= 3 || tv.back == index || previous > 6) {
         tv.fault = 1;
         swap32(PRODUCER_STATE, 0);
-        swap32(SETTINGS_REQUEST, 0);
+        clear_options();
         return fail(L"Invalid shared TV buffer state. Stop the game and restart the TV producer.");
     }
     write64(PUBLISHED, tv.sequence);
@@ -194,7 +210,7 @@ int tv_publish(const uint8_t *packed_opaque_bgra) {
 void tv_close(void) {
     if (!tv.base) return;
     swap32(PRODUCER_STATE, 0);
-    swap32(SETTINGS_REQUEST, 0);
+    clear_options();
     write64(PRODUCER_HEARTBEAT, 0);
     swap32(PRODUCER_PID, 0);
     release_region();

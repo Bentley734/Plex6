@@ -61,7 +61,8 @@ def main():
         run(args.cc, *FLAGS, "tests/preview.c", "view.c", "skin.c", assets, "-lgdi32", "-lole32", "-lwindowscodecs", "-o", preview)
         run(preview, cwd=folder)
         ffmpeg = args.ffmpeg.resolve(strict=True)
-        for stem in ["home", "library", "signal", "titles", "transport", "more", "hidden", "link", "servers", "search", "desktop"]:
+        for stem in ["home", "library", "signal", "titles", "transport", "more", "hidden", "link", "servers", "search", "desktop",
+                     "picture", "picture-video", "tv-settings"]:
             run(ffmpeg, "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgra",
                 "-video_size", "960x540", "-i", folder / (stem + ".bgra"), "-frames:v", "1",
                 "-y", out / (stem + ".png"))

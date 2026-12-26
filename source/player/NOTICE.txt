@@ -1,4 +1,4 @@
-Plex6 0.2.14 for Windows x64
+Plex6 0.2.16 for Windows x64
 Modified 2026-12-26. Distributed under GNU GPL version 3 or later.
 The license covers the program code. Artwork is credited separately below.
 The accompanying ZIP includes LICENSE, the corresponding source, build

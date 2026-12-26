@@ -18,10 +18,12 @@ mod companion;
 mod glass;
 pub mod gpu_tex;
 pub mod media;
+mod motion;
 mod native_prompt;
 mod plex;
 mod picture;
 mod remote;
+mod tv_settings;
 mod room;
 pub mod tv_target;
 pub mod vsrf;
@@ -54,6 +56,7 @@ use gpu_tex::{
     ORDER_PIP_FOCUS, PIP_ZOOM_ANIM_MS,
 };
 use media::{MediaKind, MediaLibrary};
+use picture::NativePanel;
 use tv_target::{
     compute_focus_camera_with_clearance, desired_focus_distance, find_companion_for_tv,
     resolve_tv_front_normal, scan_nearby_tvs, should_blank_back_of_tv,
@@ -223,6 +226,12 @@ pub struct GamePauseWatch {
 }
 
 impl GamePauseWatch {
+    // A synchronous TV scan or bind can take longer than the pause
+    // threshold without the game getting a single tick to advance.
+    fn after_setup(&mut self) {
+        *self = Self::default();
+    }
+
     pub fn update(&mut self, game_ms: u32, now_ms: u64) -> bool {
         if self.last_game_ms != Some(game_ms) {
             self.last_game_ms = Some(game_ms);
@@ -913,7 +922,7 @@ struct TvState {
     /// 3D TV uploads. Rebuilt only on changes to glow, brightness or room exposure.
     hdr_lut: [u16; 256],
     plex_room_lut: [u16; 256],
-    jason_lut: [u16; 256],
+    panel_lut: [u16; 256],
     hdr_lut_key: (EmissiveGlow, u16, u8),
     binding: Option<ActiveTvBinding>,
     /// Authoritative room-facing horizontal front normal for the currently bound TV prop
@@ -946,6 +955,7 @@ struct TvState {
     plex_pending: Option<plex::Pending>,
     plex_remote: remote::Shortcut,
     plex_picture: picture::Picture,
+    motion: motion::Motion,
     channel_buf: Vec<u8>,
     channel_tick: u32,
     focus_mode: bool,
@@ -993,7 +1003,7 @@ impl TvState {
             surface: TvGpuSurface::new(),
             hdr_lut,
             plex_room_lut: gpu_tex::build_plex_room_lut(hdr_lut_key.0),
-            jason_lut: gpu_tex::build_room_exposure(hdr_lut_key.0, hdr_lut_key.2),
+            panel_lut: gpu_tex::build_room_exposure(hdr_lut_key.0, hdr_lut_key.2),
             hdr_lut_key,
             binding: None,
             resolved_front_normal: Vec3::new(0.0, 1.0, 0.0),
@@ -1022,6 +1032,7 @@ impl TvState {
             plex_pending: None,
             plex_remote: remote::Shortcut::default(),
             plex_picture: picture::Picture::default(),
+            motion: motion::Motion::default(),
             channel_buf: Vec::new(),
             channel_tick: 0,
             focus_mode: false,
@@ -1128,7 +1139,7 @@ impl TvState {
         if self.hdr_lut_key != key {
             self.hdr_lut = build_hdr_fp16_lut(key.0, key.1);
             self.plex_room_lut = gpu_tex::build_plex_room_lut(key.0);
-            self.jason_lut = gpu_tex::build_room_exposure(key.0, key.2);
+            self.panel_lut = gpu_tex::build_room_exposure(key.0, key.2);
             self.hdr_lut_key = key;
         }
     }
@@ -1194,7 +1205,7 @@ impl TvState {
     }
 
     fn active_tv_front_image(&self) -> usize {
-        if self.jason_room() {
+        if self.native_panel() == NativePanel::Square {
             if let Some(image) = self.surface.glass_image() {
                 return image;
             }
@@ -1203,7 +1214,11 @@ impl TvState {
     }
 
     fn tv_lut(&self) -> &[u16; 256] {
-        if self.jason_room() { &self.jason_lut }
+        self.lut_for_panel(self.native_panel())
+    }
+
+    fn lut_for_panel(&self, panel: NativePanel) -> &[u16; 256] {
+        if panel.active() { &self.panel_lut }
         else if self.plex_picture() { &self.plex_room_lut }
         else { &self.hdr_lut }
     }
@@ -1227,20 +1242,41 @@ impl TvState {
         g.player().ok().and_then(|p| p.position().ok())
     }
 
-    fn refresh_resolved_front_normal(&mut self, g: &Game<'_>) {
-        let Some(cand) = self.binding.as_ref().map(|b| b.candidate.clone()) else {
-            return;
-        };
+    fn calibrate_front(g: &Game<'_>, cand: &TvCandidate, flip: bool) -> Vec3 {
         let viewer = Self::viewer_pos_for_front_calibration(g, cand.world_center);
-        let clearance = Self::probe_focus_clearance(g, &cand);
-        self.resolved_front_normal = resolve_tv_front_normal(
+        resolve_tv_front_normal(
             cand.screen_normal,
             cand.has_canonical_front,
-            self.focus_flip_side,
+            flip,
             cand.world_center,
             viewer,
-            clearance,
-        );
+            Self::probe_focus_clearance(g, cand),
+        )
+    }
+
+    fn panel_camera(center: Vec3, screen_normal: Vec3, front: Vec3, width: f32,
+                    clearance: FocusClearance) -> (Vec3, Vec3) {
+        // The calibrated normal already includes any saved flip. Reapplying
+        // player-side auto-facing here can put the camera behind a lit panel.
+        let hit = if front.dot(screen_normal) < 0.0 {
+            clearance.back_hit_m
+        } else {
+            clearance.front_hit_m
+        };
+        let distance = tv_target::clamp_focus_distance(desired_focus_distance(width), hit);
+        (center + front * distance, center)
+    }
+
+    fn update_focus_side(&mut self, g: &Game<'_>, flip: bool) {
+        if self.focus_flip_side == flip { return; }
+        if self.native_panel().active() {
+            // The camera may already be on the flipped side. Its current
+            // position is not a fresh reference when toggling back.
+            self.resolved_front_normal = self.resolved_front_normal * -1.0;
+        } else if let Some(c) = self.locked_tv_candidate() {
+            self.resolved_front_normal = Self::calibrate_front(g, c, flip);
+        }
+        self.focus_flip_side = flip;
     }
 
     /// Attempts an O(1) `< 0.2 ms` re-lock onto the last validated TV entity without scanning any
@@ -1249,11 +1285,18 @@ impl TvState {
         let Some(cached) = self.cached_tv.as_ref() else {
             return false;
         };
-        if self.room.pin.is_some_and(|p| !p.matches(cached.model_hash,cached.world_center)) {return false;}
+        let range = if let Some(pin) = self.room.pin {
+            if !pin.matches(cached.model_hash, cached.world_center) || !tv_target::same_live_panel(cached) {
+                return false;
+            }
+            room::HOME_RADIUS
+        } else {
+            TV_SCAN_RADIUS_M
+        };
         let Ok(ppos) = g.player().and_then(|p| p.position()) else {
             return false;
         };
-        let Some(fresh) = try_revalidate_cached_tv(cached, ppos, TV_SCAN_RADIUS_M) else {
+        let Some(fresh) = try_revalidate_cached_tv(cached, ppos, range) else {
             return false;
         };
         self.bind_candidate(g, fresh)
@@ -1419,16 +1462,7 @@ impl TvState {
         if let Some(mut b) = ActiveTvBinding::bind(cand, target, img) {
             let flip = Self::saved_flip_side(g, b.candidate.model_hash);
             self.focus_flip_side = flip;
-            let viewer = Self::viewer_pos_for_front_calibration(g, b.candidate.world_center);
-            let clearance = Self::probe_focus_clearance(g, &b.candidate);
-            let front_n = resolve_tv_front_normal(
-                b.candidate.screen_normal,
-                b.candidate.has_canonical_front,
-                flip,
-                b.candidate.world_center,
-                viewer,
-                clearance,
-            );
+            let front_n = Self::calibrate_front(g, &b.candidate, flip);
             self.resolved_front_normal = front_n;
             self.rebind_retry_until_ms = 0;
             if self.cfg.hide_back_of_tv {
@@ -1463,7 +1497,9 @@ impl TvState {
                     b.bound_slot_count(),
                     b.companion_slot_count()
                 );
-                viper::log!("in-game-tv: shaders {}", b.describe_binding_shaders());
+                if cfg!(debug_assertions) {
+                    viper::log!("in-game-tv: shaders {}", b.describe_binding_shaders());
+                }
             }
             self.cached_tv = Some(b.candidate.clone());
             if self.plex_active {self.room.set_panel(&b.candidate);}
@@ -1532,11 +1568,11 @@ impl TvState {
             if self.has_locked_tv() || now<self.room.retry_after {return false;}
             self.room.retry_after=now.saturating_add(3500);
             if self.try_relock_cached_tv(g) {return true;}
-            if self.scan_candidates_within(g,room::HOME_RADIUS)==0 {return false;}
-            let Some(i)=self.candidates.iter().position(|c|pin.matches(c.model_hash,c.world_center))
-                else {return false;};
-            self.cand_cursor=i;
-            return self.bind_candidate(g,self.candidates[i].clone());
+            let Ok(pos) = g.player().and_then(|p| p.position()) else { return false; };
+            if !tv_target::cached_tv_within_range(pin.center, pos, room::HOME_RADIUS) { return false; }
+            let Some(panel) = tv_target::recover_pinned_panel(pin, self.cached_tv.as_ref(), pos)
+                else { return false; };
+            return self.bind_candidate(g, panel);
         }
         if self.refresh_candidates(g) == 0 {
             return false;
@@ -1826,17 +1862,22 @@ impl TvState {
         } else {
             self.focus_flip_side
         };
-        self.focus_flip_side = flip;
+        self.update_focus_side(g, flip);
         let clearance = Self::probe_focus_clearance(g, &cand);
-        let (cam_pos, look_target) = compute_focus_camera_with_clearance(
-            cand.world_center,
-            cand.screen_normal,
-            cand.has_canonical_front,
-            flip,
-            cand.width_m(),
-            ppos,
-            clearance,
-        );
+        let (cam_pos, look_target) = if self.native_panel().active() {
+            Self::panel_camera(cand.world_center, cand.screen_normal, self.resolved_front_normal,
+                               cand.width_m(), clearance)
+        } else {
+            compute_focus_camera_with_clearance(
+                cand.world_center,
+                cand.screen_normal,
+                cand.has_canonical_front,
+                flip,
+                cand.width_m(),
+                ppos,
+                clearance,
+            )
+        };
         if let Some(cam) = self.focus_cam {
             if cam.exists() {
                 let _ = cam.look_at(cam_pos, look_target);
@@ -1880,7 +1921,7 @@ impl TvState {
     }
 
     fn set_flip_focus_side(&mut self, g: &Game<'_>, flip: bool) {
-        self.focus_flip_side = flip;
+        self.update_focus_side(g, flip);
         let mh = self
             .locked_tv_candidate()
             .map(|c| c.model_hash)
@@ -1889,7 +1930,6 @@ impl TvState {
         if mh != 0 {
             Self::save_flip_side(g, mh, flip);
         }
-        self.refresh_resolved_front_normal(g);
         if self.focus_mode {
             self.apply_focus_camera(g, 200, false);
         }
@@ -1932,7 +1972,8 @@ impl TvState {
     }
 
     fn focus_hint(&self)-> &'static str {
-        if self.plex_active { PLEX_CAMERA_HINT }
+        if self.digamma_active() { "Digamma  |  Click L3 to pause and return to the room" }
+        else if self.plex_active { PLEX_CAMERA_HINT }
         else if focus_uses_pip_zoom(self.cfg.pip,self.cfg.pip_focus_zoom) { FOCUS_PIP_ON_HINT }
         else { FOCUS_ON_HINT }
     }
@@ -2032,10 +2073,16 @@ impl TvState {
             self.exit_focus(g);
             self.release_plex();
         }
+        // Handle local Quit requests and a dead companion even when uploads
+        // are asleep. Drop focus and visibility before releasing the mapping.
+        if self.digamma_active() && self.vsrf.digamma_closed(sys::now_ms()) {
+            self.set_power(g,false);
+            let _=g.notify("Digamma closed");
+            return;
+        }
         self.poll_tv_settings(g, sys::now_ms());
         self.room_tick(g,sys::now_ms());
-        // Only the remote and the throttled native proximity check run while idle.
-        // No TV scans, frame uploads or power management on approach.
+        // Idle discovery runs in slices. No picture uploads or power changes.
         if !self.focus_mode && self.focus_exit_grace_until_ms == 0 && !self.tv_power {
             if let Some(found) = self.capturer.poll_windows() {
                 self.windows = found;
@@ -2057,7 +2104,7 @@ impl TvState {
                 FocusExitReason::EscapeKey => {
                     viper::log!("in-game-tv: exiting focus mode (Esc)");
                     self.exit_focus(g);
-                    let _ = g.notify(if self.plex_active {"Plex6  |  Back to the room"}else{FOCUS_OFF_MSG});
+                    let _ = g.notify(if self.digamma_active() {"Digamma paused"} else if self.plex_active {"Plex6  |  Back to the room"}else{FOCUS_OFF_MSG});
                 }
                 FocusExitReason::PadChord => {
                     viper::log!("in-game-tv: exiting focus mode (controller, Plex6={})",self.plex_active);
@@ -2210,7 +2257,7 @@ impl TvState {
             let mut need_rebind = !self.has_locked_tv();
             let mut probe_companion_only = false;
             if let Some(b) = self.binding.as_mut() {
-                let (health, reason) = b.check_health_detailed();
+                let (health, reason) = b.check_panel_health(self.room.pin);
                 match health {
                     BindingHealth::NeedsRebind => {
                         viper::log!(
@@ -2289,7 +2336,7 @@ impl TvState {
         if let Some(b) = self.binding.as_mut() {
             if now.saturating_sub(self.last_alive_check_ms) >= health_interval {
                 self.last_alive_check_ms = now;
-                let (health, reason) = b.check_health_detailed();
+                let (health, reason) = b.check_panel_health(self.room.pin);
                 match health {
                     BindingHealth::NeedsRebind => {
                         let mh = b.candidate.model_hash;
@@ -2520,7 +2567,8 @@ impl TvState {
         }
 
         // Revoke visibility before any early frame-pacing return or GPU work.
-        let can_align = self.focus_mode && self.use_phone_picture() && !game_paused && !menu_open_now;
+        let focus_visible = self.focus_mode && !game_paused && !menu_open_now && self.recovery.is_foreground();
+        let mut can_align = focus_visible && (self.use_phone_picture() || self.motion_for_panel(self.native_panel()));
         if !can_align {
             self.hide_plex_picture(g);
         }
@@ -2588,8 +2636,8 @@ impl TvState {
         let want_cap_params = want_cap_bp.pack();
         let want_rgba_bp = self.current_blit_params(false);
         // Re-upload even a paused frame on a change of texture format.
-        let jason_room = self.jason_room();
-        let glow_tag = self.glow_tag() | self.room_tag(jason_room);
+        let panel = self.native_panel();
+        let glow_tag = self.glow_tag(panel);
         let hdr_lut_opt = self.active_hdr_lut().copied();
         let need_sdr = pip_active || hdr_lut_opt.is_none();
         let mut attempted_upload = false;
@@ -2749,9 +2797,17 @@ impl TvState {
                     self.last_vsrf_seq = self.vsrf_frame.seq;
                 }
                 if self.plex_active && !self.vsrf_frame.producer_running {
+                    let message=if self.digamma_active() {"Digamma closed"} else {"Plex6 closed. Select Watch Plex to reopen it."};
                     self.set_power(g, false);
-                    let _ = g.notify("Plex6 closed. Select Watch Plex to reopen it.");
+                    let _ = g.notify(message);
                     return;
+                }
+                // Re-evaluate after acquiring the slot. Menus and paused games
+                // withdraw the motion layer on the very same frame.
+                let motion = focus_visible && self.motion_for_panel(panel);
+                if self.digamma_active() {
+                    if can_align && !motion { self.hide_plex_picture(g); }
+                    can_align = motion;
                 }
                 let cur_gen: FrameUploadGen = (
                     TvSource::Vsrf.index() as u8,
@@ -2759,13 +2815,14 @@ impl TvState {
                     want_cap_params | glow_tag,
                     surf_gen,
                 );
-                if !self.vsrf_frame.bgra.is_empty()
-                    && should_upload_frame_gen(self.last_uploaded_gen, cur_gen, self.picture_dirty)
-                {
+                let changed = should_upload_frame_gen(self.last_uploaded_gen, cur_gen, self.picture_dirty);
+                let digamma_panel = self.has_locked_tv() && self.digamma_active();
+                let settle = digamma_panel && self.plex_picture.settle_due(now);
+                if !self.vsrf_frame.bgra.is_empty() && (changed || settle) {
                     attempted_upload = true;
                     let stride = (self.vsrf_frame.width as usize) * 4;
-                    if jason_room && (self.picture_dirty || self.last_uploaded_gen.is_none_or(|p| p.2 != cur_gen.2)) {
-                        viper::log!("Plex6: Jason room frame {}x{}, FP16={}, room exposure +{} EV, glow={}",
+                    if panel.active() && (self.picture_dirty || self.last_uploaded_gen.is_none_or(|p| p.2 != cur_gen.2)) {
+                        viper::log!("TV: {panel:?} panel {}x{}, FP16={}, exposure +{} EV, glow={}",
                             self.vsrf_frame.width, self.vsrf_frame.height,
                             hdr_lut_opt.is_some(), self.cfg.plex6_room_ev, self.cfg.emissive_glow.key());
                     }
@@ -2775,11 +2832,12 @@ impl TvState {
                         self.vsrf_frame.height,
                         stride,
                         want_cap_bp,
-                        if jason_room { pip_active } else { need_sdr },
+                        if panel == NativePanel::Square { pip_active } else { need_sdr },
                         hdr_lut_opt.as_ref(),
-                        jason_room,
+                        panel == NativePanel::Square,
                     );
                     if uploaded {
+                        self.plex_picture.panel_uploaded(now, digamma_panel && changed);
                         uploaded_gen = Some(cur_gen);
                     }
                 } else if !self.vsrf.is_connected() && now.saturating_sub(self.last_frame_ms) >= 100 {
@@ -2790,6 +2848,8 @@ impl TvState {
         }
 
         if attempted_upload && !uploaded {
+            self.hide_plex_picture(g);
+            can_align = false;
             self.consecutive_upload_failures = self.consecutive_upload_failures.saturating_add(1);
             if self.consecutive_upload_failures >= 3 {
                 self.hide_plex_picture(g);
@@ -2933,13 +2993,12 @@ fn register(m: &mut Mod) {
                 Ok(Flow::Continue)
             });
         }
-        viper::log!("in-game-tv: ready (Plex6 0.2.15, seating and L3 camera)");
+        viper::log!("in-game-tv: ready (Plex6 0.2.16 + Digamma TV 0.1.5, in-app picture controls and shared native prompt)");
         Ok(())
     });
 
-    // Open only from the player's visible settings buttons. Legacy launcher
-    // bindings for "menu" and "open_plex" no longer name any registered action.
-    m.named_menu("plex6_settings", viper::Binding::unbound(), TvMenu(Rc::clone(&state)));
+    // The player renders its own settings on the television. Do not register
+    // a launcher menu, including for users with old bindings.
 
     let st_unload = Rc::clone(&state);
     m.on_unload(move |g| {
@@ -3185,9 +3244,9 @@ impl TvMenu {
                 Row::action("PiP Behind Menus")
                     .detail(s.cfg.pip_behind_menu.label())
                     .description("Menus always render in foreground above PiP (unless in Focus Mode): choose Dimmed background (default), Full Brightness, or Hide."),
-                Row::submenu("Plex6 Room Brightness")
+                Row::submenu("TV Brightness (EV)")
                     .detail(format!("+{} EV", s.cfg.plex6_room_ev))
-                    .description("Choose a level for Jason's TV in room view. Each step doubles light output. Requires TV Emissive Glow."),
+                    .description("Adjust Digamma and Plex6 brightness on all TVs in both camera views. Each step doubles light output. Requires TV Emissive Glow."),
             ],
         )
     }
@@ -3199,7 +3258,7 @@ impl TvMenu {
                 .detail(if level == current { "Current" } else { "" })
                 .description("Move up or down to choose a level. Select to apply or go back to cancel.")
         }).collect();
-        let mut page = Page::new(PAGE_EXPOSURE, "Plex6 Room Brightness", rows);
+        let mut page = Page::new(PAGE_EXPOSURE, "TV Brightness (EV)", rows);
         page.select(current as usize);
         page
     }
@@ -3572,7 +3631,7 @@ impl MenuHandler for TvMenu {
                     {
                         let mut s = self.0.borrow_mut();
                         s.hide_plex_picture(g);
-                        s.plex_active = false;
+                        s.release_plex();
                         s.cfg.source = TvSource::Vsrf;
                         s.cfg.save_to_settings(g);
                         s.picture_dirty = true;
@@ -3803,7 +3862,7 @@ impl MenuHandler for TvMenu {
                     if self.0.borrow().cfg.emissive_glow.is_hdr() {
                         menu.push(self.exposure_page());
                     } else {
-                        let _ = g.notify("Enable TV Emissive Glow to adjust room brightness");
+                        let _ = g.notify("Enable TV Emissive Glow to adjust TV exposure");
                     }
                 }
                 (PAGE_EXPOSURE, row) if row <= 5 => {
@@ -3815,11 +3874,11 @@ impl MenuHandler for TvMenu {
                         let mut s = self.0.borrow_mut();
                         s.cfg.plex6_room_ev = ev;
                         s.ensure_hdr_lut();
-                        if s.jason_room() {
+                        if s.native_panel().active() {
                             s.picture_dirty = true;
                             s.last_uploaded_gen = None;
                         }
-                        let _ = g.notify(&format!("Plex6 room brightness  +{ev} EV"));
+                        let _ = g.notify(&format!("TV brightness  +{ev} EV"));
                     }
                     let _ = menu.input(viper::menu::Input::Back);
                     self.refresh_current_page(menu);
@@ -5319,6 +5378,25 @@ mod tests {
     }
 
     #[test]
+    fn native_focus_stays_on_the_lit_side_and_clamps_to_that_sides_wall() {
+        let center = Vec3::new(10., 20., 5.);
+        let n = Vec3::new(0., 1., 0.);
+        for (front_hit_m, back_hit_m, flip, side, distance) in [
+            (Some(1.1), None, false, 1., 0.82),
+            (Some(0.2), Some(1.1), false, -1., 0.82),
+            (None, Some(1.0), true, -1., 0.72),
+            (None, None, true, -1., 1.225),
+        ] {
+            let clearance = FocusClearance { front_hit_m, back_hit_m };
+            let front = resolve_tv_front_normal(n, true, flip, center, Some(center - n), clearance);
+            let (camera, target) = TvState::panel_camera(center, n, front, 1.25, clearance);
+            assert_eq!(target, center);
+            assert!(camera.distance(center + n * (side * distance)) < 0.001);
+            assert!(!should_blank_back_of_tv(camera, target, front, true));
+        }
+    }
+
+    #[test]
     fn resolve_tv_front_normal_handles_hotel_window_wall_canonical_and_flip() {
         let tv = JASON_TV_WORLD_CENTER;
         let raw_n = Vec3::new(1.0, 0.0, 0.0);
@@ -5932,5 +6010,18 @@ mod tests {
         assert!(!pw.update(10_016, 1_200));
         assert!(pw.update(10_016, 1_316));
         assert!(!pw.update(10_032, 1_332));
+    }
+
+    #[test]
+    fn slow_digamma_setup_does_not_count_as_paused_play() {
+        let mut pw = GamePauseWatch::default();
+        assert!(!pw.update(100, 66_503));
+        // The camera entered on the same game tick after a slow first bind.
+        pw.after_setup();
+        assert!(!pw.update(100, 67_228));
+        assert!(!pw.update(116, 67_244));
+        assert!(!pw.update(116, 67_543));
+        assert!(pw.update(116, 67_544));
+        assert!(!pw.update(132, 67_560));
     }
 }

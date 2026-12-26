@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <assert.h>
 static struct ui u;
 static void check_brand(const uint8_t *pixels,int x,int y,int w,int h)
 {
@@ -30,9 +31,54 @@ static void snapshot(const char *file)
     if(!strcmp(file,"library.bgra"))check_brand(pixels,39,19,BRAND_W,BRAND_H);
     if(!strcmp(file,"transport.bgra"))check_brand(pixels,40,18,PLAYER_W,PLAYER_H);
 }
+static void picture_checks(void)
+{
+    // A deterministic test card in the decoded frame. Rendering, including
+    // on pause, must never modify it or apply a filter more than once.
+    u.controls=u.paused=u.popup=0;
+    u.player=u.frame_ready=1;
+    u.status.state=VIDEO_PLAYING;
+    u.seek=-1;
+    u.w=WIDTH; u.h=HEIGHT;
+    memset(u.pixels,128,WIDTH*HEIGHT*4);
+    u.picture=picture_defaults;
+    assert(draw(&u)==u.pixels);
+    u.picture.value[PIC_LINES]=4;
+    const uint8_t *out=draw(&u);
+    assert(out!=u.pixels && out[0]==128 && out[3]==255 && out[4*WIDTH]==77);
+    assert(draw(&u)[4*WIDTH]==77 && u.pixels[4*WIDTH]==128);
+    u.picture=picture_defaults;
+    u.picture.value[PIC_BRIGHT]=50;
+    assert(draw(&u)[0]==64);
+    u.picture=picture_defaults;
+    u.picture.value[PIC_TEMP]=20;
+    out=draw(&u);
+    assert(out[0]==96 && out[1]==128 && out[2]==160);
+    u.picture=picture_defaults;
+    u.picture.value[PIC_GAMMA]=200;
+    assert(draw(&u)[0]==181);
+    u.picture=picture_defaults;
+    u.picture.value[PIC_SAT]=0;
+    u.pixels[0]=u.pixels[1]=0; u.pixels[2]=255;
+    out=draw(&u);
+    assert(out[0]==54 && out[1]==54 && out[2]==54);
+    u.picture=picture_defaults;
+    u.picture.value[PIC_CONTRAST]=50;
+    assert(draw(&u)[0]==64);
+    u.picture=picture_defaults;
+    u.w=200; u.h=120;
+    const int widths[]={900,200,800,960};
+    for(int i=0;i<=SCALE_STRETCH;i++) {
+        u.picture.value[PIC_SCALE]=(uint8_t)i;
+        out=draw(&u)+4*WIDTH*(HEIGHT/2);
+        int edge=(WIDTH-widths[i])/2;
+        assert(out[4*edge]==128 && (!edge || out[4*(edge-1)]==0));
+    }
+}
 int main(void)
 {
     u.mode=MENU;
+    u.picture=picture_defaults;
     u.seek=-1;
     snapshot("home.bgra");
     u.mode=SIGNAL_TEST;
@@ -62,6 +108,10 @@ int main(void)
     u.continuing.resume_seconds=3300;
     u.stack[0].row=1;
     snapshot("library.bgra");
+    u.settings=u.tv_options=1;
+    u.settings_row=PIC_BRIGHT;
+    snapshot("picture.bgra");
+    u.settings=0;
     u.search_open=1; snapshot("search.bgra"); u.search_open=0;
     u.pad=0; snapshot("desktop.bgra"); u.pad=1;
     memset(&u.page,0,sizeof u.page);
@@ -96,6 +146,18 @@ int main(void)
     u.status.subtitle_tracks=2;u.status.audio_tracks=2;u.status.audio_track=1;
     u.chapters=(struct pv_chapters){.count=10,.seconds={0,897,1401,2034,2772,3278,3611,3974,4321,4751}};
     snapshot("transport.bgra");
+    u.settings=1;
+    u.settings_row=PIC_TEMP;
+    u.picture.value[PIC_TEMP]=14;
+    snapshot("picture-video.bgra");
+    u.settings_tab=1;
+    u.settings_row=TV_EV;
+    u.tv_value[TV_BRIGHT]=100;
+    u.tv_value[TV_GLOW]=u.tv_value[TV_RES]=1;
+    u.tv_value[TV_FPS]=30;
+    snapshot("tv-settings.bgra");
+    u.settings=u.settings_tab=0;
+    u.picture=picture_defaults;
     u.paused=u.controls=0;
     u.status.state=VIDEO_PLAYING;
     snapshot("hidden.bgra");
@@ -121,6 +183,7 @@ int main(void)
     u.pad=0;u.popup=1;u.action=5;u.option=0;
     snapshot("options.bgra");
     if(draw(&u)==u.pixels)return 2;
+    picture_checks();
     view_destroy();
     return 0;
 }
