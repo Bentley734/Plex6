@@ -1,0 +1,23 @@
+Plex6 0.2.15 receiver
+
+97 optimized Windows x64 tests passed. The two optional integration tests
+ran separately. The release passed the strict VIper PE check.
+
+Seating and native prompt
+A set of low, offset player positions on both sides of Jason's TV passed
+the proximity check and fit inside the binding radius. A separate floor,
+excess lateral distance, distant positions and a camera facing away were
+rejected. The original broadcast power limit was checked separately.
+The existing VISE plugin in a test host accepted a single prompt selection
+with simulated seated geometry. Phone, overlay and menu suppression passed.
+
+Controls
+A short L3 click fired once on release. Tests covered a held input on entry,
+continued holds, loss of remote ownership, triggers, the former View button,
+mixed inputs and preservation of the L3 + R3 hold on other sources.
+
+Player and receiver
+The isolated startup test used the 0.2.14 player and verified launch, first
+frame, reuse, reconnect, another producer, shutdown and prompt guardrails.
+The game was kept closed. The actual seat location, camera transitions and
+physical controller have not been tested in game.

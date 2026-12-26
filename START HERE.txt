@@ -1,0 +1,21 @@
+Plex6 0.2.15 | Windows x64 | Vodka Continued 1.1.1
+
+Read README.md for the prerequisites, controls and troubleshooting.
+You need native mods enabled, VISE 0.9.8, VIper ABI 2, VLC 3 x64 in the
+default folder and access to a Plex Media Server over HTTPS.
+
+1. Extract all files into a short local folder. Close the game and Plex6.
+2. Run Check installation.cmd and review the plan.
+3. Run Install Plex6.cmd. Keep this folder for restore.
+4. Approach Jason's TV and select Watch Plex6. The player starts for you.
+5. Enter the four characters on your TV at https://plex.tv/link.
+
+Click and release L3 while the remote is active to switch camera views.
+Press Y for TV Settings when browsing or playing. Use the on-screen controls.
+If the game broadcast is also audible, turn it off at the TV.
+
+Setup backs up the recognized stock VIper TV receiver before replacing it.
+Close the game and player and run Restore previous setup.cmd to roll back.
+Your account and resume data stay private to your Windows profile.
+
+https://github.com/Bentley734/Plex6

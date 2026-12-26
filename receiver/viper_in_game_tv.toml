@@ -1,0 +1,8 @@
+# Plex6 0.2.15 for VIper In-Game TV.
+# Keep regular broadcast defaults until Plex6 is selected.
+[mod]
+auto_power_on = false
+auto_lock = true
+source = "channel"
+channel = "smpte"
+pip = "off"

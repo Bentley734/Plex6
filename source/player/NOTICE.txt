@@ -1,0 +1,61 @@
+Plex6 0.2.14 for Windows x64
+Modified 2026-12-26. Distributed under GNU GPL version 3 or later.
+The license covers the program code. Artwork is credited separately below.
+The accompanying ZIP includes LICENSE, the corresponding source, build
+instructions and tests for all components. Retain the original notices.
+
+The companion derives from Bentley734's Netsix PC (PlexVideo-PC), including
+Plex Video, Plexify-derived network and artwork handling, catalog workers,
+LibVLC playback, timeline reporting and resume storage. The Windows player
+draws on the earlier Plex Video preview and iPlex. Thanks to hadobedo for
+FruitBasket and FruityFish. The tests include adapted Netsix PC tests.
+
+https://github.com/Bentley734/Netsix-PC
+https://github.com/Bentley734/iPlex
+https://github.com/Bentley734/Plexify
+
+Changes include a widescreen TV interface, independent Plex device identity,
+short PIN sign-in, secure server discovery, Windows current-user storage,
+per-link resume files, support for remote connections, XInput handling,
+a 960-pixel decoder limit and the VSRF shared picture producer. Version
+0.2.2 supports on-demand startup, reuse of the running player and automatic
+shutdown when the runner that launched it exits.
+
+The user supplied the sunset background, library mockup, logo and wordmark
+for the Plex6 player. All three JPEGs remain unchanged. The transparent
+assets/plex6.png and the Windows icon use the supplied logo. Plex6 renders
+the sunset and selected illustrations at runtime. Version 0.2.3 draws
+the supplied wordmark in both headers. Changes include an
+interactive sidebar, search keyboard, library totals, playback controls,
+chapter navigation, track selection and speed settings. No additional
+rights to third-party artwork are asserted here.
+
+Release 0.2.14 adds a labeled Triangle / Y button to open TV settings
+and moves the library refresh action to R1 while using the TV remote.
+Release 0.2.13 adds selectable on-screen playback controls and a TV
+settings request, removes the launch and playback shortcuts, filters
+triggers and replaces cycling exposure with explicit level selection.
+Release 0.2.7 adds a Windows video layer aligned to the focused screen,
+a receiver-to-player geometry handoff, separate playback counters, reduced
+controller polling, letterbox handling and focused presentation tests.
+Release 0.2.6 adds a neutral focused picture, frame notifications, a direct
+video path, frame sequencing fixes and a synthetic playback benchmark.
+The design follows the latest-frame approach in Netsix for iFruit and
+its shared phone renderer. This build preserves the receiver logic that
+uses the Windows host executable location for player launch and TV frames.
+Release 0.2.5 added controller activation and a local Windows OCR prompt
+reader. See source/remote for the prompt reader source and tests.
+The receiver is a modified build of the VIper Community In-Game TV mod
+0.1.17, based on commit 96c1d5eeff3590a81b1492973668e2928637e889.
+Changes add a Plex menu action and shortcut, on-demand companion launch,
+feed identification, picture readiness checks, focus and cleanup behavior.
+See source/receiver/NETSIX.md and source/receiver/LICENSE.
+
+https://github.com/viper-mods/mod-in-game-tv
+
+Sword's PS6SX2 provided the design reference for a separate TV source.
+https://github.com/Swordpdf/PS6SX2
+
+The VIper framework, game and VideoLAN LibVLC 3 runtime are separate.
+This independent build is unaffiliated with Plex, VideoLAN, Rockstar
+Games, the VODKA projects, Sony or VIper. No warranty is provided.
