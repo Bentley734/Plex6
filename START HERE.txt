@@ -1,4 +1,4 @@
-Plex6 0.2.16 | Windows x64 | Vodka Continued 1.1.1
+Plex6 0.2.19 | Windows x64 | Vodka Continued 1.1.1
 
 Read README.md for the prerequisites, controls and troubleshooting.
 You need native mods enabled, VISE 0.9.8, VIper ABI 2, VLC 3 x64 in the
@@ -6,9 +6,9 @@ default folder and access to a Plex Media Server over HTTPS.
 
 Close the game, Plex6 and Digamma TV before installing or restoring.
 
-New setup or Plex6 0.2.15 alone? Install Plex6 directly. If you want
-Digamma TV too, use portable VIper and install Digamma TV 0.1.5 afterward.
-Already using Digamma TV 0.1.0-0.1.4? Upgrade it to 0.1.5 FIRST, then run
+New setup or Plex6 alone? Install Plex6 directly. If you want
+Digamma TV too, use portable VIper and install Digamma TV 0.1.6 afterward.
+Already using Digamma TV 0.1.0-0.1.5? Upgrade it to 0.1.6 FIRST, then run
 Plex6 setup. Keep both installers and their backups.
 
 1. Extract all files into a short local folder.
@@ -22,15 +22,17 @@ sticks and triggers first. Click and release L3 to switch camera views
 with the remote active. If you hear the game broadcast, turn it off.
 
 Press Y in the library or during playback, or choose Settings.
-LB and RB switch between Picture (Plex6 video) and Shared TV (all apps).
+LB and RB switch between Picture, Audio, Shared TV and Themes.
+In Audio, set volume from 0% to 200% or press A to mute or unmute.
+In Themes, preview a look with the D-pad and press A to keep it.
 Use the D-pad to move up or down and adjust left or right. Turn on Glow
 for Exposure. Press A twice on Reset picture to restore the seven Plex6
 picture defaults. Press B or Y to go back.
 
 Run Restore previous setup.cmd to roll back this install. To undo both
 apps, restore them in reverse order. On a fresh Plex6-first setup, restore
-Digamma TV first. If Digamma TV was installed on Plex6 0.2.15, restore
-Plex6 first. See README.md for compatible TVs and troubleshooting.
+Digamma TV first. If upgrading both apps, undo the Plex6 upgrades made
+after adding Digamma TV first. See README.md for compatible TVs and troubleshooting.
 Your account and resume data stay private to your Windows profile.
 
 https://github.com/Bentley734/Plex6

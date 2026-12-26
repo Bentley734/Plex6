@@ -226,7 +226,8 @@ impl TvState {
         if motion {
             // VISE, like the phone renderer, takes opaque RGBA and draws it
             // on the script thread. A missing plugin leaves the TV intact.
-            if self.motion.show(now, &self.vsrf_frame, rect, stage) {
+            let params = self.current_blit_params(true);
+            if self.motion.show(now, &self.vsrf_frame, rect, stage, params) {
                 if self.plex_picture.last_rect.is_none() {
                     viper::log!("Digamma TV: sending focused game to VISE at {:.0}x{:.0}",rect.width,rect.height);
                 }

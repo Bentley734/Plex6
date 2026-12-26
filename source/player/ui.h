@@ -13,12 +13,14 @@ struct location {
 };
 struct ui {
     struct picture_options picture;
+    int theme, theme_error;
     int settings, settings_tab, settings_row, confirm_reset, picture_error, tv_options;
     int tv_value[TV_OPTION_COUNT];
     struct link_view auth;
     struct location stack[4];
     int mode, choice, connected, tv_focus, controls, alternate_dir;
     int depth, loading, error, local, player, paused, pad, volume, high;
+    int restore_volume, volume_error;
     int frame_ready, seek, next_ready, autoplay, saved;
     char message[128];
     struct pv_page page;
@@ -36,15 +38,17 @@ struct ui {
     int has_cover[PV_PAGE_SIZE];
 };
 static inline struct location *location(struct ui *u) {return &u->stack[u->depth];}
+enum { VOLUME_STEP=5, SPEAKER_BUTTON=8, TRANSPORT_COUNT=SPEAKER_BUTTON+1,
+    HUD_VOLUME_X=746, HUD_VOLUME_W=100, HUD_VOLUME_Y=466 };
 static inline int transport_x(int i) {
-    static const int x[]={308,354,404,454,500,560,606,652};
+    static const int x[TRANSPORT_COUNT]={308,354,404,454,500,560,606,652,711};
     return x[i];
 }
 int load_cover(const struct pv_config *config,const char *path,uint8_t *out);
 enum { MENU, SIGNAL_TEST, PREVIEW, CAST };
 static inline int has_tv_settings(const struct ui *u)
 {
-    return u->mode==CAST && u->tv_focus && u->auth.phase==READY && !u->search_open;
+    return (u->mode==PREVIEW || (u->mode==CAST && u->tv_focus)) && u->auth.phase==READY && !u->search_open;
 }
 const uint8_t *draw(struct ui *u);
 void view_destroy(void);

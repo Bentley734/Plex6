@@ -1,14 +1,14 @@
-Plex6 0.2.16 for Windows x64
+Plex6 0.2.19 for Windows x64
 Bentley734 | 26 December 2026
 
 The Plex6 code is distributed under the GNU General Public License,
 version 3 or later. See LICENSE. The Windows package includes corresponding
 source, build instructions, tests and notices. Retain the upstream notices.
 
-This release includes the Plex6 0.2.16 player, the TV receiver shared
-with Digamma TV 0.1.5, the 0.2.10 native prompt and the 0.2.7 Windows
-prompt reader. It adds in-app picture and receiver controls, support for
-more TV models and a combined prompt with the optional Digamma TV mod.
+This release includes the Plex6 0.2.19 player, the TV receiver shared
+with Digamma TV 0.1.6, the 0.2.10 native prompt and the 0.2.7 Windows
+prompt reader. This release adds theme selection, saved volume and mute
+controls, and shared TV adjustments from either app.
 The player and its artwork credits are documented in source/player/NOTICE.txt.
 The artwork and logos are supplied separately from the code license.
 All marks belong to their owners.

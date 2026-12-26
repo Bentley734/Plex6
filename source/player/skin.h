@@ -6,6 +6,7 @@
  * Rows are top-to-bottom BGRA. Wordmarks use a dark matte. */
 int skin_load(void);
 extern uint32_t skin_background[540][960];
+extern uint32_t skin_night[540][960];
 extern uint32_t skin_tile[5][104][176];
 enum { BRAND_W = 117, BRAND_H = 54, PLAYER_W = 91, PLAYER_H = 42 };
 extern uint32_t skin_wordmark[BRAND_H][BRAND_W];

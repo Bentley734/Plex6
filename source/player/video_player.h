@@ -42,7 +42,8 @@ void video_pause(int paused);
 void video_cycle_audio(void);
 void video_cycle_subtitles(void);
 void video_cycle_rate(void);
-// 0 through 100, initially 50. Only the player's audio buffer changes.
+// 0 mutes, 100 is unity and 200 is the maximum boost. Default to 50.
+enum { VIDEO_VOLUME_NORMAL=100, VIDEO_VOLUME_MAX=200 };
 void video_set_volume(unsigned volume);
 // Applies when the next stream starts.
 void video_set_quality(enum pv_quality quality);

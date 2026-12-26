@@ -1,4 +1,4 @@
-// Plex6 0.2.16 • standalone Windows host for the VIper TV surface.
+// Plex6 0.2.19
 // Navigation and checkpoints adapted from Bentley734's Netsix PC, 2026-12-25.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -19,7 +19,7 @@
 static struct ui u;
 static struct pv_config cfg;
 static struct pv_resume_store store;
-static char resume_path[MAX_PATH], prefs[MAX_PATH], id_path[MAX_PATH];
+static char resume_path[MAX_PATH], id_path[MAX_PATH];
 static wchar_t runner[MAX_PATH], normal[MAX_PATH], home[MAX_PATH], state_dir[MAX_PATH];
 static int stopped, dirty, mapped, probing, done;
 static int from_tv, quiet_request;
@@ -90,19 +90,55 @@ static int paths(const wchar_t *probe)
         wcscpy(runner,normal);
     }
     return narrow_path(resume_path,state_dir,L"tv-resume.txt") &&
-           narrow_path(prefs,state_dir,L"tv-prefs.bin") && narrow_path(id_path,state_dir,L"client-id.txt");
+           narrow_path(id_path,state_dir,L"client-id.txt");
 }
 
+static int read_preference(const wchar_t *leaf,void *data,size_t len);
+static int write_preference(const wchar_t *name,const void *data,DWORD len);
 static void preferences(int save)
 {
-    FILE *f=fopen(prefs,save?"wb":"rb");
-    if (!f) return;
-    if (save) { fputc(u.high,f); fputc(u.volume,f); }
-    else {
-        int q=fgetc(f), v=fgetc(f);
-        if (q>=0 && q<=2 && v>=0 && v<=100) { u.high=q; u.volume=v; }
+    // Keep quality and the audible level in the first two bytes for older
+    // players. The third remembers the level to restore after muting.
+    const wchar_t *file=L"tv-prefs.bin";
+    uint8_t data[3];
+    if (save) {
+        data[0]=(uint8_t)u.high;
+        data[1]=(uint8_t)u.volume;
+        data[2]=(uint8_t)u.restore_volume;
+        u.volume_error=!write_preference(file,data,sizeof data);
+    } else {
+        int extended=read_preference(file,data,sizeof data);
+        if ((extended || read_preference(file,data,2)) && data[0]<=2 &&
+            data[1]<=(extended ? VIDEO_VOLUME_MAX : VIDEO_VOLUME_NORMAL)) {
+            u.high=data[0]; u.volume=data[1];
+            u.restore_volume=u.volume ? u.volume :
+                extended && data[2]>0 && data[2]<=VIDEO_VOLUME_MAX ? data[2] : VOLUME_STEP;
+        }
     }
-    fclose(f);
+}
+
+static void set_volume(int level)
+{
+    if (u.mode==CAST && (!u.tv_focus || !tv_focused())) return;
+    level=max(0,min(VIDEO_VOLUME_MAX,level));
+    if (level==u.volume && !u.volume_error) return;
+    if (level) u.restore_volume=level;
+    else if (u.volume) u.restore_volume=u.volume;
+    u.volume=level;
+    video_set_volume((unsigned)level);
+    preferences(1);
+    dirty=1;
+}
+
+static void toggle_mute(void)
+{
+    set_volume(u.volume ? 0 : u.restore_volume ? u.restore_volume : VOLUME_STEP);
+}
+
+static void volume_from_bar(int x,int start,int width)
+{
+    int steps=VIDEO_VOLUME_MAX/VOLUME_STEP;
+    set_volume(((x-start)*steps+width/2)/width*VOLUME_STEP);
 }
 
 // Only --probe may read an isolated, synthetic loopback configuration.
@@ -210,6 +246,7 @@ static void request_cast(void)
     if (u.mode==MENU) start(CAST);
     else if (u.mode==PREVIEW && !u.player && (IsIconic(window) || GetForegroundWindow()!=window)
              && connect_surface()) {
+        u.settings=0;
         u.mode=CAST;
         pad_reset=dirty=1;
     }
@@ -242,7 +279,7 @@ static void rail_action(int index)
 {
     u.rail=0;
     u.rail_index=index;
-    if(index==4){ if(u.mode==CAST) open_settings(); else account(1); return; }
+    if(index==4){ open_settings(); return; }
     if(index==1){ u.search_open=1; u.letter=0; return; }
     u.stack[0]=(struct location){.row=index==2?1:0};
     u.depth=index==3;
@@ -403,14 +440,15 @@ static void controls(void)
     int active=front || ((u.mode==CAST || u.mode==SIGNAL_TEST || u.mode==MENU) && u.tv_focus);
     if (!active) { pad_reset=1; return; }
     if (front) {
-        static const int codes[]={VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT,VK_RETURN,VK_BACK,'X','Y',VK_ESCAPE,'S'};
+        static const int codes[]={VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT,VK_RETURN,VK_BACK,'X','Y',VK_ESCAPE,'S','R'};
         for (unsigned i=0;i<ARRAYSIZE(codes);i++) if (GetAsyncKeyState(codes[i])<0) keys|=1u<<i;
         if (u.search_open) {
             int submit=keys&OK;
             keys&=(UP|DOWN|LEFT|RIGHT|EXIT_APP);
             if(submit)keys|=RELOAD;
         }
-        if (u.player) keys&=UP|DOWN|LEFT|RIGHT|OK|BACK|EXIT_APP;
+        if (u.player && !u.settings) keys&=UP|DOWN|LEFT|RIGHT|OK|BACK|EXIT_APP|RELOAD;
+        if (!has_tv_settings(&u)) keys&=~PAD_REFRESH;
     }
     pad=controller_buttons(pad_reset || before!=front);
     // Ignore simultaneous trigger and emulated button reports. Re-arm
@@ -426,7 +464,9 @@ static void controls(void)
     previous=held;
     if (hit) {
         unsigned key=hit&EXIT_APP?EXIT_APP:hit&BACK?BACK:hit&-hit;
-        navigate((pad&key)?pad_action(key,has_tv_settings(&u)):key);
+        // Keyboard Y/R share the same stable input bits as pad Y/RB. During
+        // search or sign-in the existing Y action is still submit/new code.
+        navigate(pad_action(key,has_tv_settings(&u)));
     }
 }
 
@@ -446,7 +486,7 @@ static int tick(void)
             u.pad=1;
             if (u.player) { u.action=2; wake_controls(); }
         }
-        if (!focused) u.popup=u.settings=0;
+        if (!focused && u.mode==CAST) u.popup=u.settings=0;
         pad_reset=1;
         u.connected=connected; u.tv_focus=focused;
         dirty=1;
@@ -544,13 +584,15 @@ static int probe(void)
                 if (!tick() || !u.paused || u.status.state!=VIDEO_PAUSED || u.saved!=1) break;
                 controls_until=0;
                 if(!tick()||!u.controls)break;
-                navigate(LEFT);navigate(LEFT);navigate(LEFT);navigate(OK);
+                navigate(LEFT);navigate(LEFT);navigate(LEFT);
+                if(u.action!=SPEAKER_BUTTON)break;
+                navigate(LEFT);navigate(OK);
                 if(u.popup!=2 || option_count()<3)break;
                 navigate(DOWN);navigate(DOWN);
                 if(u.option!=2 || u.mode!=CAST)break;
                 navigate(BACK);
                 if(u.popup || u.action!=7)break;
-                navigate(RIGHT);navigate(RIGHT);navigate(RIGHT);
+                navigate(RIGHT);navigate(RIGHT);navigate(RIGHT);navigate(RIGHT);
                 if(u.action!=2)break;
                 navigate(RIGHT);navigate(RIGHT);navigate(RIGHT);navigate(OK);
                 if(u.popup!=1)break;
@@ -593,12 +635,12 @@ static void click_at(HWND h, LPARAM pos)
     int y=((int)HIWORD(pos)-(r.bottom-ht)/2)*HEIGHT/ht;
     if (x<0 || x>=WIDTH || y<0 || y>=HEIGHT) return;
     if (u.settings) { settings_click(x,y); return; }
-    if (u.pad && has_tv_settings(&u)) {
-        if (u.player && u.controls && x>=241 && x<400 && y>=512) {
+    if (has_tv_settings(&u)) {
+        if (u.player && u.controls && x>=(u.pad?241:285) && x<400 && y>=512) {
             navigate(TV_SETTINGS);
             return;
         }
-        if (!u.player && y>=474 && y<=515 && x>=38 && x<922) {
+        if (u.pad && !u.player && y>=474 && y<=515 && x>=38 && x<922) {
             if(x>=729)navigate(TV_SETTINGS);
             else if(x>=581)navigate(RELOAD);
             else if(x>=474)navigate(EXTRA);
@@ -631,8 +673,9 @@ static void click_at(HWND h, LPARAM pos)
         }else if(y>458)navigate(BACK);
     }else if(x>=38&&x<=89&&y>=150&&y<390)rail_action((y-150)/48);
     else if(y>=474 && y<=515 && x>=38 && x<922) {
-        if(x>=806)navigate(RELOAD);
-        else if(x>=695)navigate(EXTRA);
+        if(x>=800 && has_tv_settings(&u))navigate(TV_SETTINGS);
+        else if(x>=695)navigate(RELOAD);
+        else if(x>=595)navigate(EXTRA);
         else if(x>=479)navigate(SERVERS);
         else if(x>=331)navigate(BACK);
         else if(x>=194)navigate(OK);
@@ -739,7 +782,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE prev,wchar_t *args,int show)
             return result;
         }
     }
-    u.volume=50; u.high=1; u.seek=-1; dirty=1;
+    load_theme();
+    u.volume=u.restore_volume=50; u.high=1; u.seek=-1; dirty=1;
     if (probing) result=probe();
     else {
         SetProcessDPIAware();

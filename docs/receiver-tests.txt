@@ -1,15 +1,18 @@
-Plex6 0.2.16 and Digamma TV 0.1.5 receiver
+Plex6 0.2.19 and Digamma TV 0.1.6 receiver
 
-119 optimized Windows x64 tests passed. Three integration tests ran
+120 optimized Windows x64 tests passed. Three integration tests ran
 separately. The release passed the strict VIper PE check.
 
 The mock VISE host loaded the compiled prompt. Offline tests exercised
 the shared A and X label at seated reach, legacy mailboxes, duplicate
 suppression, input handoff and phone and menu guards. The player
-tests covered both settings tabs, value ranges, saved picture adjustments
-and controller input. The receiver rejected invalid or stale commands.
+tests covered settings tabs, preview rendering, volume, mute, themes,
+saved picture adjustments and controller input. The receiver rejected invalid or stale commands.
 
 Temporary profiles exercised startup, first frame, reuse, reconnect,
 Plex6 to Digamma and back, shutdown and cleanup. No game was launched.
 Live seat positions and physical controller behavior still need in-game
 verification on this build.
+
+The receiver startup log retains the earlier 0.2.16 and 0.1.5 labels.
+Use the setup check and packaged DLL checksum to identify this build.

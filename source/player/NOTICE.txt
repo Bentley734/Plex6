@@ -1,4 +1,4 @@
-Plex6 0.2.16 for Windows x64
+Plex6 0.2.19 for Windows x64
 Modified 2026-12-26. Distributed under GNU GPL version 3 or later.
 The license covers the program code. Artwork is credited separately below.
 The accompanying ZIP includes LICENSE, the corresponding source, build
@@ -20,6 +20,9 @@ per-link resume files, support for remote connections, XInput handling,
 a 960-pixel decoder limit and the VSRF shared picture producer. Version
 0.2.2 supports on-demand startup, reuse of the running player and automatic
 shutdown when the runner that launched it exits.
+
+The Vice Nights background (assets/vice-night.png) was created for this
+release using OpenAI's built-in image generation tool.
 
 The user supplied the sunset background, library mockup, logo and wordmark
 for the Plex6 player. All three JPEGs remain unchanged. The transparent

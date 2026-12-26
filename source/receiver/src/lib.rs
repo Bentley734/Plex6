@@ -2080,8 +2080,9 @@ impl TvState {
             let _=g.notify("Digamma closed");
             return;
         }
-        self.poll_tv_settings(g, sys::now_ms());
         self.room_tick(g,sys::now_ms());
+        // First revoke the remote if a phone, pause or camera handoff took focus.
+        self.poll_tv_settings(g, sys::now_ms());
         // Idle discovery runs in slices. No picture uploads or power changes.
         if !self.focus_mode && self.focus_exit_grace_until_ms == 0 && !self.tv_power {
             if let Some(found) = self.capturer.poll_windows() {

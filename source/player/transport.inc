@@ -28,7 +28,7 @@ static void cue(int forward)
 }
 static int option_count(void)
 {
-    return u.popup==1?2:2+(u.mode==CAST)+(u.next_ready==1);
+    return u.popup==1?2:3+(u.next_ready==1);
 }
 static void option_activate(void)
 {
@@ -38,15 +38,15 @@ static void option_activate(void)
     } else if(u.popup==2) {
         if(!u.option)video_cycle_rate();
         else if(u.option==1){u.popup=0; checkpoint(PV_TIMELINE_STOPPED,0);start_stream(0,0);}
-        else if(u.option==2 && u.mode==CAST){u.popup=0;open_settings();}
-        else if(u.next_ready==1 && u.option==2+(u.mode==CAST)){u.popup=0;advance();}
+        else if(u.option==2){u.popup=0;open_settings();}
+        else if(u.next_ready==1 && u.option==3){u.popup=0;advance();}
     }
 }
 // Button indexes match transport_x() and play_buttons(). A mouse click selects
 // its own button, independent of the last controller selection.
 static void transport_activate(int action)
 {
-    if(action<0 || action>=8)return;
+    if(action<0 || action>=TRANSPORT_COUNT)return;
     wake_controls();
     u.action=action;
     switch(action){
@@ -68,6 +68,7 @@ static void transport_activate(int action)
         u.option=0;
         break;
     case 6: video_cycle_rate();break;
+    case SPEAKER_BUTTON: toggle_mute();break;
     }
 }
 static void transport_key(unsigned key)
@@ -82,8 +83,7 @@ static void transport_key(unsigned key)
     if(!u.frame_ready)return;
     if(!u.controls && !u.paused && !u.popup){
         u.action=2;
-        wake_controls();
-        return;
+        if(key!=UP && key!=DOWN){wake_controls();return;}
     }
     wake_controls();
     if(u.popup){
@@ -96,13 +96,11 @@ static void transport_key(unsigned key)
     }
     switch(key){
     case LEFT: case RIGHT:
-        u.action=(u.action+(key==RIGHT?1:7))%8;
+        u.action=(u.action+(key==RIGHT?1:TRANSPORT_COUNT-1))%TRANSPORT_COUNT;
         break;
     case OK: transport_activate(u.action);break;
     case UP: case DOWN:
-        u.volume=max(0,min(100,u.volume+(key==UP?5:-5)));
-        video_set_volume(u.volume);
-        preferences(1);
+        set_volume(u.volume+(key==UP?VOLUME_STEP:-VOLUME_STEP));
         break;
     }
 }
@@ -117,6 +115,7 @@ static void transport_click(int x,int y)
             else close_video(1);
         }else if(!u.popup && x>=783 && x<813)transport_key(DOWN);
         else if(!u.popup && x>=889 && x<919)transport_key(UP);
+        else if(!u.popup && x>=813 && x<889)transport_activate(SPEAKER_BUTTON);
         return;
     }
     if(u.popup){
@@ -131,7 +130,9 @@ static void transport_click(int x,int y)
         seek_to((int)((max(0,min(840,x-60))*duration())/840000));return;
     }
     if(y>=444&&y<=491){
-        for(int i=0;i<8;i++) if(abs(x-transport_x(i))<=21){transport_activate(i);return;}
+        for(int i=0;i<TRANSPORT_COUNT;i++) if(abs(x-transport_x(i))<=21){transport_activate(i);return;}
+        if(x>=HUD_VOLUME_X-6 && x<=HUD_VOLUME_X+HUD_VOLUME_W+6)
+            volume_from_bar(x,HUD_VOLUME_X,HUD_VOLUME_W);
         return;
     }
     if(u.next_ready==1&&x>=756&&x<902&&y>=351&&y<411){advance();return;}

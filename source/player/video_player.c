@@ -46,6 +46,7 @@ struct vlc_api {
     int64_t (*media_player_get_time)(vlc_player *);
     int64_t (*media_player_get_length)(vlc_player *);
     int (*audio_set_volume)(vlc_player *, int);
+    int (*audio_get_mute)(vlc_player *);
     void (*audio_set_mute)(vlc_player *, int);
     int (*audio_get_track)(vlc_player *);
     vlc_track *(*audio_get_track_description)(vlc_player *);
@@ -87,7 +88,7 @@ static const char *init_vlc(void)
     GET(media_player_play); GET(media_player_stop); GET(media_player_set_pause);
     GET(media_player_get_state); GET(media_player_get_time); GET(media_player_get_length);
     GET(video_get_size);
-    GET(audio_set_volume); GET(audio_set_mute); GET(audio_get_track);
+    GET(audio_set_volume); GET(audio_get_mute); GET(audio_set_mute); GET(audio_get_track);
 #undef GET
 #define GET_OPTIONAL(name) api.name = (__typeof__(api.name))GetProcAddress(vlc_library, "libvlc_" #name)
     GET_OPTIONAL(audio_get_track_description); GET_OPTIONAL(audio_set_track);
@@ -95,9 +96,8 @@ static const char *init_vlc(void)
     GET_OPTIONAL(track_description_list_release);
     GET_OPTIONAL(media_player_get_rate); GET_OPTIONAL(media_player_set_rate);
 #undef GET_OPTIONAL
-    /* DirectSound uses per-buffer gain. Avoid endpoints that can change the
-     * volume of other streams in the game process. Start silent until the
-     * worker has applied this player's volume. */
+    /* DirectSound uses per-buffer gain. Its VLC 3 conversion of 0.01 reaches
+     * DSBVOLUME_MIN without taking log10(0). Explicitly mute before play too. */
     const char *args[] = {
         "--ignore-config", "--quiet", "--no-interact", "--no-video-title-show",
         "--no-osd", "--no-sub-autodetect-file", "--sub-language=none", "--no-metadata-network-access",
@@ -368,9 +368,35 @@ static const char *cycle_rate(vlc_player *mp, int *rate)
     return *rate == target ? "Playback speed changed" : "Speed change rejected";
 }
 
+struct audio_output {
+    int track, level;
+};
+
+/* The track may disappear temporarily or change asynchronously after a
+ * successful selection. Apply the latest gain before unmuting each output.
+ * VLC's mute setter is void, so check the result before caching it. */
+static int update_audio(vlc_player *mp, struct audio_output *out, int volume, int paused, int switched)
+{
+    int track = api.audio_get_track(mp);
+    if (switched || track != out->track) {
+        out->track = track;
+        out->level = -1;
+    }
+    if (track < 0) return 0;
+    int level = paused ? 0 : volume;
+    if (level != out->level) {
+        out->level = -1;
+        if (level && api.audio_set_volume(mp, level)) return 1;
+        api.audio_set_mute(mp, !level);
+        if (api.audio_get_mute(mp) == !level) out->level = level;
+    }
+    return 1;
+}
+
 static const char *pump(vlc_player *mp, const struct job *job, struct stream_context *ctx)
 {
-    int applied_pause = 0, applied_volume = -1;
+    int applied_pause = 0;
+    struct audio_output output = {-1, -1};
     int audio_tracks = 0, audio_track = 0, subtitle_tracks = 0, subtitle_track = 0, rate = 100;
     const char *feedback = NULL;
     ULONGLONG scan_at = 0, feedback_until = 0;
@@ -419,23 +445,12 @@ static const char *pump(vlc_player *mp, const struct job *job, struct stream_con
                 const char *sub_note = tracks(mp, 1, cmd == SUBTITLE_NEXT, &subtitle_tracks, &subtitle_track);
                 scan_at = now + (cmd ? 200 : 1000);
                 if (cmd) {
-                    if (cmd == AUDIO_NEXT) applied_volume = -1;
                     feedback = cmd == AUDIO_NEXT ? audio_note : cmd == SUBTITLE_NEXT ? sub_note :
                                cycle_rate(mp, &rate);
                     feedback_until = now + 2000;
                 }
             }
-            int audio = api.audio_get_track(mp) >= 0;
-            int level = paused ? 0 : volume;
-            if (audio && level != applied_volume) {
-                if (!level) {
-                    api.audio_set_mute(mp, 1);
-                    applied_volume = 0;
-                } else if (!api.audio_set_volume(mp, level)) {
-                    api.audio_set_mute(mp, 0);
-                    applied_volume = level;
-                }
-            }
+            int audio = update_audio(mp, &output, volume, paused, cmd == AUDIO_NEXT);
             int64_t clock = api.media_player_get_time(mp);
             int64_t length = api.media_player_get_length(mp);
             if (ready && clock >= 0 && origin < 0) origin = clock;
@@ -487,6 +502,7 @@ static const char *play_stream(const struct job *job, int direct)
         if (mp) {
             api.video_set_callbacks(mp, lock_picture, NULL, display_picture, &ctx);
             api.video_set_format_callbacks(mp, setup_picture, clean_picture);
+            api.audio_set_mute(mp, 1);
             if (!api.media_player_play(mp)) error = pump(mp, job, &ctx);
             api.media_player_stop(mp);
             api.media_player_release(mp);
@@ -610,7 +626,7 @@ void video_cycle_rate(void) { enqueue_control(RATE_NEXT); }
 void video_set_volume(unsigned volume)
 {
     AcquireSRWLockExclusive(&player.lock);
-    player.volume = min(volume, 100u);
+    player.volume = min(volume, (unsigned)VIDEO_VOLUME_MAX);
     WakeConditionVariable(&player.changed);
     ReleaseSRWLockExclusive(&player.lock);
 }

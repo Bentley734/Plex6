@@ -30,6 +30,19 @@ enum { TV_EV, TV_GLOW, TV_BRIGHT, TV_RES, TV_FPS, TV_PIP, TV_ZOOM, TV_MENUS,
 static const int tv_min[]={0,0,50,0,15,0,0,0,0,0,0,0,0};
 static const int tv_max[]={5,3,300,2,60,5,1,2,1,1,1,4,1};
 static const int tv_fps_values[]={15,24,30,45,60};
+enum theme_id { THEME_SUNSET, THEME_PLEX, THEME_MINIMAL, THEME_NIGHT, THEME_COUNT };
+enum { SETTINGS_PICTURE, SETTINGS_AUDIO, SETTINGS_TV, SETTINGS_THEMES, SETTINGS_TAB_COUNT };
+enum { SETTINGS_TABS_X=176, SETTINGS_TABS_W=520, SETTINGS_TABS_Y=20, SETTINGS_TABS_H=61 };
+enum { AUDIO_X=230, AUDIO_Y=285, AUDIO_W=500, MUTE_X=376, MUTE_Y=343, MUTE_W=208, MUTE_H=44 };
+static inline int visible_tab(int index,int tv_options)
+{
+    return index+(!tv_options && index>=SETTINGS_TV);
+}
+static inline int tab_start(int index,int tabs)
+{
+    return SETTINGS_TABS_X+index*SETTINGS_TABS_W/tabs;
+}
+enum { THEME_ROWS_X=38, THEME_ROWS_W=318, THEME_ROWS_Y=113, THEME_ROW_H=76 };
 enum { SETTINGS_ROWS=8, SETTINGS_Y=106, SETTINGS_H=44, SETTINGS_RIGHT=446 };
 static inline int settings_scroll(int tab,int row)
 {

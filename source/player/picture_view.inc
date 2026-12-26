@@ -112,6 +112,112 @@ static const char *option_text(const struct ui *u,int row,char buf[32])
     return buf;
 }
 
+static void settings_header(const struct ui *u)
+{
+    static const char *names[SETTINGS_TAB_COUNT]={"Picture","Audio","Shared TV","Themes"};
+    int tabs=SETTINGS_TAB_COUNT-!u->tv_options;
+    int total=u->settings_tab==SETTINGS_THEMES?THEME_COUNT:
+        u->settings_tab==SETTINGS_TV?TV_OPTION_COUNT:SETTINGS_ROWS;
+    memcpy(px,scene,sizeof scene);
+    wordmark(39,19,0);
+    glass(SETTINGS_TABS_X,22,SETTINGS_TABS_W,54,13,.94f);
+    for(int i=0;i<tabs;i++){
+        int tab=visible_tab(i,u->tv_options);
+        int x=tab_start(i,tabs), w=tab_start(i+1,tabs)-x;
+        int active=tab==u->settings_tab;
+        if(active) {
+            pane(x+5,27,w-10,44,8,SEA,SEA,.12f,0,0,0,0);
+            pane(x+19,68,w-38,3,1.5f,SEA,SEA,1,0,0,0,0);
+        }
+        centered(x,48,w,20,active,active?SEA:MUTED,names[tab]);
+    }
+    if(u->settings_tab==SETTINGS_AUDIO)return;
+    char pos[32];
+    snprintf(pos,sizeof pos,"%d  /  %d",u->settings_row+1,total);
+    glass(824,26,98,42,10,.94f);
+    centered(824,47,98,17,1,WHITE,pos);
+}
+
+static void settings_footer(const struct ui *u)
+{
+    int themes=u->settings_tab==SETTINGS_THEMES;
+    int audio=u->settings_tab==SETTINGS_AUDIO;
+    tray();
+    prompt(55,u->pad?"+":"← ↑ ↓ →",audio?"Volume":themes?"Preview":"Move / adjust",130,u->pad?22:60,TEXT_DIM);
+    prompt(268,u->pad?"A":"Enter",audio?(u->volume?"Mute":"Unmute"):themes?"Apply":u->confirm_reset?"Confirm":"Select",94,u->pad?23:45,0x60c66c);
+    prompt(463,u->pad?"LB / RB":"S / R","Switch tabs",128,66,TEXT_DIM);
+    prompt(794,u->pad?"B":"Esc","Back",64,u->pad?23:38,0xf14c58);
+}
+
+static void themes_page(const struct ui *u)
+{
+    // Preview on a small sample shelf, without requesting covers, changing
+    // the current library, or touching the decoder's frame.
+    glass(38,98,318,368,14,.96f);
+    for(int i=0;i<THEME_COUNT;i++){
+        int y=THEME_ROWS_Y+i*THEME_ROW_H+THEME_ROW_H/2;
+        int on=u->settings_row==i;
+        if(on)focus_panel(THEME_ROWS_X+13,y-30,THEME_ROWS_W-26,60,9);
+        left(68,y-10,224,22,1,on?INK:WHITE,styles[i].name);
+        left(68,y+13,236,15,0,on?INK_DIM:TEXT_DIM,styles[i].description);
+        if(i==u->theme){
+            unsigned c=on?INK:SEA;
+            disc(318,y,11,c,1.6f);
+            line(313,y,317,y+4,1.2f,c);
+            line(317,y+4,323,y-4,1.2f,c);
+        }
+    }
+    centered(46,438,302,16,1,u->theme_error?PEACH:SEA,u->theme_error?"Could not save. Try again.":
+        u->settings_row==u->theme?"Current theme":"Apply to keep this theme");
+
+    glass(370,98,552,368,14,.95f);
+    left(388,125,255,19,1,WHITE,"Library preview");
+    text(651,111,251,15,1,1,SEA,style->name);
+    pane(385,147,522,297,3,EDGE,EDGE,.6f,0,0,0,0);
+    picture((const uint8_t *)scene,WIDTH,HEIGHT,387,149,518,293);
+    wordmark(407,167,1);
+    left(407,243,242,18,1,WHITE,"MY LIBRARIES");
+    const char *titles[]={"Movies","TV Shows","Home Videos"};
+    for(int i=0;i<3;i++){
+        int x=407+i*142;
+        if(i==0)focus_panel(x,265,128,111,8);
+        else glass(x,265,128,111,8,.93f);
+        artwork(x+7,272,114,69,i+1,NULL);
+        left(x+10,358,110,15,1,i==0?INK:WHITE,titles[i]);
+    }
+    settings_footer(u);
+}
+
+static void audio_page(const struct ui *u)
+{
+    char label[64];
+    glass(102,103,756,350,16,.94f);
+    centered(125,146,710,21,1,SEA,"Plex6 volume");
+    snprintf(label,sizeof label,"%d%%",u->volume);
+    int boosted=u->volume>VIDEO_VOLUME_NORMAL;
+    centered(125,211,710,62,1,boosted?PEACH:WHITE,u->volume?label:"Muted");
+    volume_bar(AUDIO_X,AUDIO_Y,AUDIO_W,u->volume,1);
+    centered(AUDIO_X-30,AUDIO_Y+26,60,14,0,TEXT_DIM,"0%");
+    centered(AUDIO_X+AUDIO_W/2-36,AUDIO_Y+26,72,14,1,WHITE,"100%");
+    centered(AUDIO_X+AUDIO_W-30,AUDIO_Y+26,60,14,0,TEXT_DIM,"200%");
+    for(int i=0;i<2;i++){
+        int x=i?AUDIO_X+AUDIO_W+46:AUDIO_X-46;
+        disc(x,AUDIO_Y,20,TEXT_DIM,1.5f);
+        line(x-7,AUDIO_Y,x+7,AUDIO_Y,1.3f,WHITE);
+        if(i)line(x,AUDIO_Y-7,x,AUDIO_Y+7,1.3f,WHITE);
+    }
+    focus_panel(MUTE_X,MUTE_Y,MUTE_W,MUTE_H,10);
+    int cy=MUTE_Y+MUTE_H/2;
+    speaker_icon(MUTE_X+49,cy,u->volume,INK);
+    centered(MUTE_X+38,cy,MUTE_W-38,20,1,INK,u->volume?"Mute":"Unmute");
+    if(!u->volume)snprintf(label,sizeof label,"Unmute to return to %d%%.",u->restore_volume?u->restore_volume:VOLUME_STEP);
+    centered(114,419,732,17,0,u->volume_error?PEACH:TEXT_DIM,
+        u->volume_error?"Could not save the volume. Adjust it again to retry.":
+        boosted?"Volume boost is on. Lower the level if the sound distorts.":
+        u->volume?"Use ↑ and ↓ during playback to adjust Plex6 without changing game audio.":label);
+    settings_footer(u);
+}
+
 static void picture_page(const struct ui *u)
 {
     static const char *picture_label[]={"Scaling","Scanlines","Brightness","Contrast","Saturation",
@@ -133,20 +239,11 @@ static void picture_page(const struct ui *u)
         "Turn the TV on automatically at launch.","Set the aspect ratio for the entire TV.",
         "Apply a scanline effect across the entire TV."};
 
+    settings_header(u);
+    if(u->settings_tab==SETTINGS_AUDIO) { audio_page(u); return; }
+    if(u->settings_tab==SETTINGS_THEMES) { themes_page(u); return; }
     int tab=u->settings_tab, row=u->settings_row;
     int start=settings_scroll(tab,row);
-    memcpy(px,scene,sizeof scene);
-    wordmark(39,19,0);
-    glass(205,22,390,54,14,.87f);
-    if (u->tv_options) {
-        pane(tab?400:210,27,190,44,10,0x58405e,0x6c3958,1,PEACH,1.5f,.9f,0);
-        centered(210,49,190,20,1,tab?MUTED:WHITE,"Picture");
-        centered(400,49,190,20,1,tab?WHITE:MUTED,"Shared TV");
-    } else centered(205,49,390,21,1,WHITE,"Picture");
-    char pos[32];
-    snprintf(pos,sizeof pos,"%d  /  %d",row+1,tab?TV_OPTION_COUNT:SETTINGS_ROWS);
-    glass(824,26,98,42,10,.87f);
-    centered(824,47,98,17,1,WHITE,pos);
     glass(38,98,408,368,14,.94f);
     for (int i=0;i<SETTINGS_ROWS;i++) {
         int index=i+start, active=index==row;
@@ -169,13 +266,9 @@ static void picture_page(const struct ui *u)
     video_picture(u,0,1);
     const char *help=tab ? tv_help[row] : row==PIC_SCALE ? scale_help[u->picture.value[PIC_SCALE]] : picture_help[row];
     if (tab && row==TV_EV && !u->tv_value[TV_GLOW]) help="Turn on Glow below to see exposure changes.";
-    if (u->confirm_reset) help="Press A again to reset the Plex6 picture.";
+    if (u->confirm_reset) help=u->pad?"Press A again to reset the Plex6 picture.":"Press Enter again to reset the picture.";
     centered(466,412,448,17,0,WHITE,help);
     centered(466,439,448,15,1,u->picture_error?PEACH:SEA,
         u->picture_error?"Could not save Plex6 settings":tab?"Changes apply to all TV apps":"Changes apply only to Plex6 videos");
-    tray();
-    prompt(61,"+","Move / adjust",124,22,TEXT_DIM);
-    prompt(268,"A",u->confirm_reset?"Confirm":"Select",94,23,0x60c66c);
-    if (u->tv_options) prompt(463,"LB / RB","Switch tabs",128,66,TEXT_DIM);
-    prompt(809,"B","Back",64,23,0xf14c58);
+    settings_footer(u);
 }

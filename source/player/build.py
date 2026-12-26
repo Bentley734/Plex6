@@ -14,6 +14,7 @@ SOURCES = ["app.c", "view.c", "catalog.c", "history.c", "art.c", "plex_video.c",
 LIBS = ["-lgdi32", "-lxinput1_4", "-lwinhttp", "-lole32", "-lwindowscodecs", "-lcomdlg32", "-lshell32", "-lcrypt32"]
 FLAGS = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-I.", "-Wl,--no-insert-timestamp"]
 TESTS = {
+    "audio": ["plex_video.c", "net.c", "tests/client_id.c", "-lwinhttp"],
     "pad_buttons": [],
     "search": ["plex_video.c", "tests/client_id.c"],
     "catalog": ["catalog.c", "resume_store.c"],
@@ -61,8 +62,12 @@ def main():
         run(args.cc, *FLAGS, "tests/preview.c", "view.c", "skin.c", assets, "-lgdi32", "-lole32", "-lwindowscodecs", "-o", preview)
         run(preview, cwd=folder)
         ffmpeg = args.ffmpeg.resolve(strict=True)
-        for stem in ["home", "library", "signal", "titles", "transport", "more", "hidden", "link", "servers", "search", "desktop",
-                     "picture", "picture-video", "tv-settings"]:
+        screens = ["home", "library", "signal", "titles", "transport", "more", "hidden", "link",
+                   "servers", "search", "desktop", "picture", "picture-video", "tv-settings", "themes-sunset",
+                   "audio-sunset", "muted"]
+        screens.extend(f"{page}-{theme}" for theme in ("plex", "minimal", "night")
+                       for page in ("library", "themes", "picture", "transport", "audio"))
+        for stem in screens:
             run(ffmpeg, "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgra",
                 "-video_size", "960x540", "-i", folder / (stem + ".bgra"), "-frames:v", "1",
                 "-y", out / (stem + ".png"))

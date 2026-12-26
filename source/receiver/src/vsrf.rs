@@ -90,34 +90,44 @@ const TV_REQUEST: usize = 300;
 pub(crate) const TV_COUNT: usize = 13;
 pub(crate) type TvWords = [u32; TV_COUNT];
 
-// All fields are aligned, inside the mapped header and owned only by PLX6.
-// The producer requests absolute values plus one so zero always means idle.
-unsafe fn exchange_tv(base: *mut u8, actual: TvWords, accept: bool) -> TvWords {
+// Safety: the aligned header belongs to an attached PLX6 or DGTV producer.
+// This control channel is independent of quit at 220 and motion at 224..236.
+unsafe fn revoke_tv(base: *mut u8) {
     let field = |offset| &*base.add(offset).cast::<AtomicU32>();
-    let idle = [0; TV_COUNT];
-    if field(OFF_PLEX6).load(Ordering::Acquire) != PLEX6_TAG { return idle; }
+    field(TV_CAPS).store(0, Ordering::Release);
+    for i in 0..TV_COUNT {
+        field(TV_REQUEST + 4*i).store(0, Ordering::Release);
+    }
+}
+
+// The producer requests absolute values plus one so zero always means idle.
+// Publish accepted values before acknowledging the corresponding requests.
+// The callback only validates and updates configuration in memory.
+unsafe fn exchange_tv(base: *mut u8, app: App, actual: TvWords, accept: bool,
+                     apply: impl FnOnce(TvWords) -> TvWords) {
+    let field = |offset| &*base.add(offset).cast::<AtomicU32>();
+    if !app.matches(field(OFF_PLEX6).load(Ordering::Acquire)) { return; }
     let live = || [OFF_PRODUCER_STATE, OFF_VISIBLE, OFF_FOCUSED].iter()
         .all(|&offset| field(offset).load(Ordering::Acquire) == 1);
+    if !accept || !live() { revoke_tv(base); return; }
     let caps = field(TV_CAPS);
-    let ready = accept && live();
     let negotiated = caps.load(Ordering::Acquire) == TV_PROTOCOL;
-    if !ready && negotiated { caps.store(0, Ordering::Release); }
-    let mut changes = idle;
-    for (i, value) in actual.into_iter().enumerate() {
-        if ready {
-            let current = field(TV_ACTUAL + 4*i);
-            if current.load(Ordering::Relaxed) != value { current.store(value, Ordering::Release); }
-        }
-        let request = field(TV_REQUEST + 4*i);
-        if request.load(Ordering::Acquire) != 0 {
-            changes[i] = request.swap(0, Ordering::AcqRel);
+    let changes: TvWords = core::array::from_fn(|i| field(TV_REQUEST + 4*i).load(Ordering::Acquire));
+    if !live() { revoke_tv(base); return; }
+    let values = if negotiated && changes.iter().any(|&word| word != 0) {
+        apply(changes)
+    } else { actual };
+    for (i, value) in values.into_iter().enumerate() {
+        let current = field(TV_ACTUAL + 4*i);
+        if current.load(Ordering::Relaxed) != value { current.store(value, Ordering::Release); }
+        if changes[i] != 0 {
+            // Preserve a newer D-pad repeat queued during this tick.
+            let _ = field(TV_REQUEST + 4*i).compare_exchange(
+                changes[i], 0, Ordering::AcqRel, Ordering::Acquire);
         }
     }
-    if ready && live() {
-        if negotiated { return changes; }
-        caps.store(TV_PROTOCOL, Ordering::Release);
-    }
-    idle
+    if !live() { revoke_tv(base); }
+    else if !negotiated { caps.store(TV_PROTOCOL, Ordering::Release); }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,7 +162,7 @@ unsafe fn release_input(base:*mut u8, disconnect:bool) {
     field(OFF_FOCUSED).store(0,Ordering::Release);
     if disconnect {field(OFF_VISIBLE).store(0,Ordering::Release);}
     field(OFF_SETTINGS_REQUEST).store(0, Ordering::Release);
-    exchange_tv(base, [0; TV_COUNT], false);
+    revoke_tv(base);
 }
 
 // SAFETY: same aligned, live mapping as set_plex_rect. Discard stale requests
@@ -310,6 +320,7 @@ pub unsafe fn poll_vsrf_region(
     let effective_seq = if known_tag(tag) {
         if !visible || !focused || !out.producer_running {
             (&*base.add(OFF_SETTINGS_REQUEST).cast::<AtomicU32>()).store(0, Ordering::Release);
+            revoke_tv(base);
         }
         // Plex6 writes the pixels and slot sequence before exchanging MIDDLE.
         // Our acquired front stays ours until the next swap. The global counter
@@ -469,9 +480,10 @@ mod win_impl {
             self.is_connected() && unsafe { take_plex_settings(self.view) }
         }
 
-        pub(crate) fn exchange_settings(&self, values: TvWords, accept: bool) -> TvWords {
-            if self.app != App::Plex || !self.attached || !self.is_connected() { return [0; TV_COUNT]; }
-            unsafe { exchange_tv(self.view, values, accept) }
+        pub(crate) fn exchange_settings(&self, values: TvWords, accept: bool,
+                                        apply: impl FnOnce(TvWords) -> TvWords) {
+            if !self.attached || !self.is_connected() { return; }
+            unsafe { exchange_tv(self.view, self.app, values, accept, apply) }
         }
 
         pub(crate) fn publish_plex_rect(&self, packed: u64) {
@@ -653,7 +665,7 @@ mod win_impl {
         pub(crate) fn origin(&mut self, _now_ms:u64, _first:bool) -> Origin {Origin::Absent}
         pub(crate) fn release_plex_input(&self, _disconnect:bool) {}
         pub(crate) fn take_settings_request(&self) -> bool { false }
-        pub(crate) fn exchange_settings(&self, _: TvWords, _: bool) -> TvWords { [0; TV_COUNT] }
+        pub(crate) fn exchange_settings(&self, _: TvWords, _: bool, _: impl FnOnce(TvWords) -> TvWords) {}
         pub(crate) fn publish_plex_rect(&self, _packed: u64) {}
         pub(crate) fn plex_stats(&self) -> Option<PlexStats> { None }
         pub fn disconnect(&mut self) {}
@@ -816,37 +828,63 @@ mod plex_origin_tests {
 
     #[test]
     fn tv_settings_require_negotiation_and_revoke_without_replay() {
-        let mut r=Region::new(PLEX6_TAG);
-        let mut frame=VsrfFrame::default();
-        r.poll(&mut frame);
-        let base=r.0.as_mut_ptr();
-        let field=|offset| unsafe { &*base.add(offset).cast::<AtomicU32>() };
-        let values=[5; TV_COUNT];
-        let idle=[0; TV_COUNT];
-        field(TV_REQUEST).store(3,Ordering::Release);
-        assert_eq!(unsafe {exchange_tv(base,values,true)},idle);
-        assert_eq!(field(TV_CAPS).load(Ordering::Acquire),TV_PROTOCOL);
-        assert_eq!(field(TV_ACTUAL+48).load(Ordering::Acquire),5);
-        field(TV_REQUEST+48).store(2,Ordering::Release);
-        assert_eq!(unsafe {exchange_tv(base,values,true)}[12],2);
-        assert_eq!(unsafe {exchange_tv(base,values,true)},idle);
-        for gate in [OFF_FOCUSED, OFF_VISIBLE, OFF_PRODUCER_STATE] {
-            field(TV_REQUEST).store(5,Ordering::Release);
-            field(gate).store(0,Ordering::Release);
-            assert_eq!(unsafe {exchange_tv(base,values,true)},idle);
+        let values = [5; TV_COUNT];
+        for (app, tag) in [(App::Plex, PLEX6_TAG), (App::Digamma, DIGAMMA_TAG)] {
+            let mut r = Region::new(tag);
+            let mut frame = VsrfFrame::default();
+            r.poll(&mut frame);
+            let base = r.0.as_mut_ptr();
+            let field = |offset| unsafe { &*base.add(offset).cast::<AtomicU32>() };
+            let idle = |accept| unsafe {
+                exchange_tv(base, app, values, accept, |_| panic!("unexpected TV request"))
+            };
+            field(TV_REQUEST).store(3,Ordering::Release);
+            idle(true);
+            assert_eq!(field(TV_CAPS).load(Ordering::Acquire),TV_PROTOCOL);
+            assert_eq!(field(TV_ACTUAL+48).load(Ordering::Acquire),5);
+            assert_eq!(field(TV_REQUEST).load(Ordering::Acquire),0);
+            field(OFF_SETTINGS_REQUEST).store(2,Ordering::Release);
+            field(OFF_MOTION_SLOTS+8).store(1,Ordering::Release);
+            for i in 0..TV_COUNT { field(TV_REQUEST+4*i).store(2,Ordering::Release); }
+            unsafe {
+                exchange_tv(base, app, values, true, |changes| {
+                    assert_eq!(changes, [2; TV_COUNT]);
+                    field(TV_REQUEST).store(3,Ordering::Release);
+                    [1; TV_COUNT]
+                });
+            }
+            assert_eq!(field(OFF_SETTINGS_REQUEST).load(Ordering::Acquire),2);
+            assert_eq!(field(OFF_MOTION_SLOTS+8).load(Ordering::Acquire),1);
+            assert_eq!(field(TV_REQUEST).load(Ordering::Acquire),3);
+            for i in 0..TV_COUNT {
+                assert_eq!(field(TV_ACTUAL+4*i).load(Ordering::Acquire),1);
+                if i!=0 { assert_eq!(field(TV_REQUEST+4*i).load(Ordering::Acquire),0); }
+            }
+            // A menu or camera handoff must not apply an already queued repeat.
+            idle(false);
             assert_eq!(field(TV_CAPS).load(Ordering::Acquire),0);
-            field(gate).store(1,Ordering::Release);
-            assert_eq!(unsafe {exchange_tv(base,values,true)},idle);
-        }
-        field(TV_REQUEST).store(5,Ordering::Release);
-        unsafe {release_input(base,false);}
-        assert_eq!(field(TV_CAPS).load(Ordering::Acquire),0);
-        assert_eq!(field(TV_REQUEST).load(Ordering::Acquire),0);
-        for tag in [0,DIGAMMA_TAG] {
-            let mut foreign=Region::new(tag);
-            let before=foreign.0;
-            assert_eq!(unsafe {exchange_tv(foreign.0.as_mut_ptr(),values,true)},idle);
-            assert_eq!(before,foreign.0);
+            assert_eq!(field(TV_REQUEST).load(Ordering::Acquire),0);
+            idle(true);
+            for gate in [OFF_FOCUSED, OFF_VISIBLE, OFF_PRODUCER_STATE] {
+                field(TV_REQUEST).store(5,Ordering::Release);
+                field(gate).store(0,Ordering::Release);
+                idle(true);
+                assert_eq!(field(TV_CAPS).load(Ordering::Acquire),0);
+                field(gate).store(1,Ordering::Release);
+                idle(true);
+            }
+            field(TV_REQUEST).store(5,Ordering::Release);
+            unsafe {release_input(base,false);}
+            assert_eq!(field(TV_CAPS).load(Ordering::Acquire),0);
+            assert_eq!(field(TV_REQUEST).load(Ordering::Acquire),0);
+            for wrong in [0,PLEX6_TAG,DIGAMMA_TAG] {
+                if wrong == tag { continue; }
+                let mut foreign=Region::new(wrong);
+                foreign.0[TV_REQUEST]=2;
+                let before=foreign.0;
+                unsafe {exchange_tv(foreign.0.as_mut_ptr(),app,values,true, |_| unreachable!())}
+                assert_eq!(before,foreign.0);
+            }
         }
     }
 

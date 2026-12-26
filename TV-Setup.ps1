@@ -1,4 +1,4 @@
-# Plex6 0.2.16 for Vodka Continued (Win64)
+# Plex6 0.2.19 for Vodka Continued (Win64)
 # SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding(SupportsShouldProcess=$true)]
 param([ValidateSet('Check','Install','Restore','Revert')][string]$Action='Check')
@@ -12,24 +12,28 @@ $mods=Join-Path $runner 'mods'
 $plugins=Join-Path $runner 'plugins'
 $app=Join-Path $local 'Plex6'
 $backups=Join-Path $app 'backups'
-$record=Join-Path $backups 'before-Plex6-0.2.16-public'
+$record=Join-Path $backups 'before-Plex6-0.2.19-public'
 $receipt=Join-Path $record 'state.txt'
 $portable=Join-Path $mods 'viper'
 $shared=Join-Path $local 'VIper'
 $names=@('Plex6.exe','Plex6Prompt.exe','Plex6TV.asi','viper_in_game_tv.toml','viper_in_game_tv.dll')
 $folders=@('player','player','plugins','receiver','receiver')
 $digests=@(
-    '2EDE624A6A5B51371AC6874FEC7172840577A4951898377454782EDBF3B1977A',
+    '979F2B0BABC078D1A9D02C1DAAF4A4ADBE33DDE22B4AB1F1B598B27315B13C82',
     '538B64C3B15838B667122193C33CED9D9B9377EE30161F90D0EAC10E1FB33E3C',
     '0615E1FA24570F1D697D373251311370845FC51C1353BEBE935E9A0CE03AD164',
     '4687B6D52EBCA12AA2BA2F238884F201D0B33C7AACEF460CF45FED3BD116EB6C',
-    'C392D860D4756FAE6F124E3A81986B7B0623AD1A7DC7B85B891B0FCED3CADED3'
+    '7D92D9277AFA538F85B5A98B8B8A43E6BF84799D1A13C75033D1453E9F64FB85'
 )
-# An upgrade has its own receipt. Restoring it returns to 0.2.15 without
-# consuming that installer's original pre-Plex6 backup.
-$priorHashes=@{
+# Preserve each previous installer's receipt. A receiver already installed
+# by Digamma TV uses the "already there" flag, including on restore.
+$prior215=@{
     0='3C9CC4FA3D46F050EF23B195D97D70D3E3639714798844CFEF1725B79E5F4FFF'
     4='1D95C698E21D478E6A20729E9723F4A9D71D59EBE2A261164CB33738C2A5E209'
+}
+$prior216=@{
+    0='2EDE624A6A5B51371AC6874FEC7172840577A4951898377454782EDBF3B1977A'
+    4='C392D860D4756FAE6F124E3A81986B7B0623AD1A7DC7B85B891B0FCED3CADED3'
 }
 $stock='01800DDC24960884C2349269DAEA932F28C5D70944349CB4A0ADD43E1E178CC3'
 $viseHash='8E641290AEBF516E4E10D52FA46BA48D5A5FDF8C528E8936376D9A52ED12A1E4'
@@ -106,7 +110,8 @@ function Assert-Runtime([string]$Layout) {
 }
 function Get-SavedDigest([int]$Index,[string]$Flag) {
     if ($Flag -eq '2') { return $stock }
-    if ($Flag -eq '3') { return $priorHashes[$Index] }
+    if ($Flag -eq '3') { return $prior215[$Index] }
+    if ($Flag -eq '4') { return $prior216[$Index] }
     return '-'
 }
 function Assert-Receipt([string]$Expected) {
@@ -121,7 +126,7 @@ function Assert-Receipt([string]$Expected) {
 
 # The receipt contains only a layout choice and five fixed flags. It never
 # supplies filenames or paths. 0 = absent, 1 = already there, 2 = stock TV,
-# 3 = original 0.2.15 player or receiver, verified against the fixed hashes.
+# 3 = 0.2.15, 4 = 0.2.16 player or receiver, verified against fixed hashes.
 Assert-LocalPath $record
 $hasRecord=Test-Path -LiteralPath $record
 if ($hasRecord) {
@@ -130,7 +135,7 @@ if ($hasRecord) {
         throw "Missing or invalid restore record at $record. Do not overwrite this backup."
     }
     $line=[IO.File]::ReadAllText($receipt)
-    if ($line -cnotmatch '\APlex6-0\.2\.16\|(portable|shared)\|([013][01]{3}[0123])\z') {
+    if ($line -cnotmatch '\APlex6-0\.2\.19\|(portable|shared)\|([0134][01]{3}[01234])\z') {
         throw "Invalid restore record at $record. Do not overwrite this backup."
     }
     $layout=$Matches[1]
@@ -148,6 +153,8 @@ $active=Join-Path $viper 'mods'
 "VIper mod folder: $active"
 if (!$restore) { Assert-Runtime $layout }
 $directories=@($app,$app,$plugins,$active,$active)
+$digamma=(Test-Path -LiteralPath (Join-Path $plugins 'DigammaTV.asi')) -or
+    (Test-Path -LiteralPath (Join-Path $local 'DigammaTV\backups\before-DigammaTV'))
 $plan=@()
 $order=if ($restore) { 4..0 } else { 0..4 }
 foreach ($i in $order) {
@@ -157,14 +164,16 @@ foreach ($i in $order) {
     $source=Join-Path (Join-Path $PSScriptRoot $folders[$i]) $name
     if (!$restore) { Assert-Digest $source $hash }
     $current=Read-Digest $target
-    if (!$restore -and $i -eq 4 -and $current -eq 'CA501227CB0B62DBE81157AF31002985D829DF749CC50CC4086167AE35711081') {
-        throw 'Found Digamma TV 0.1.4. Upgrade Digamma TV to 0.1.5 first, then install Plex6 0.2.16.'
+    if (!$restore -and $i -eq 4 -and $current -ne $hash -and
+        ($digamma -or $current -eq 'CA501227CB0B62DBE81157AF31002985D829DF749CC50CC4086167AE35711081')) {
+        throw 'Upgrade Digamma TV to 0.1.6 first, then install Plex6 0.2.19. Both apps use the same TV receiver.'
     }
     if (!$hasRecord) {
         if ($current -eq '-') { $flags+='0' }
         elseif ($current -eq $hash -or $i -eq 3) { $flags+='1' }
         elseif ($i -eq 4 -and $current -eq $stock) { $flags+='2' }
-        elseif ($priorHashes.ContainsKey($i) -and $current -eq $priorHashes[$i]) { $flags+='3' }
+        elseif ($prior215.ContainsKey($i) -and $current -eq $prior215[$i]) { $flags+='3' }
+        elseif ($prior216.ContainsKey($i) -and $current -eq $prior216[$i]) { $flags+='4' }
         else { throw "Existing $name is a different version. Keep a backup and resolve the conflict manually. Setup will not overwrite it." }
     }
     $flag=[string]$flags[$i]
@@ -180,30 +189,32 @@ foreach ($i in $order) {
     }
     if ($restore) { $wanted=$before; $source=Join-Path $record $name } else { $wanted=$hash }
     if ($current -eq $wanted) { "Already in place: $name"; continue }
-    if ($i -eq 4 -and ((Test-Path -LiteralPath (Join-Path $plugins 'DigammaTV.asi')) -or
-        (Test-Path -LiteralPath (Join-Path $local 'DigammaTV\backups\before-DigammaTV')))) {
+    if ($i -eq 4 -and $digamma) {
         throw 'Digamma TV is using this receiver. Restore Digamma TV first before changing the receiver.'
     }
     if ($wanted -eq '-') { "Move $name into the restore archive" }
-    elseif ($flag -eq '3' -and $restore) { "Restore Plex6 0.2.15 file $name" }
-    elseif ($flag -eq '3') { "Back up and upgrade Plex6 0.2.15 file $name" }
+    elseif ($flag -in '3','4') {
+        $version=if ($flag -eq '3') { '0.2.15' } else { '0.2.16' }
+        if ($restore) { "Restore Plex6 $version file $name" }
+        else { "Back up and upgrade Plex6 $version file $name" }
+    }
     elseif ($restore) { "Restore the original VIper TV receiver" }
     elseif ($current -eq '-') { "Add $name" }
     else { 'Back up and replace the stock VIper In-Game TV 0.1.17 receiver' }
     $plan+=[pscustomobject]@{Name=$name;Target=$target;Current=$current;Wanted=$wanted;Source=$source}
 }
-if (!$hasRecord) { $line="Plex6-0.2.16|$layout|$flags" }
+if (!$hasRecord) { $line="Plex6-0.2.19|$layout|$flags" }
 if ($Action -eq 'Check') {
     Assert-Closed
     'Check complete. No files were changed. Enable native mods in Vodka Continued before playing.'
     return
 }
 if (!$restore -and !$plan.Count) {
-    'Plex6 0.2.16 is already installed. No files were changed.'
+    'Plex6 0.2.19 is already installed. No files were changed.'
     return
 }
 Assert-Closed
-if (!$PSCmdlet.ShouldProcess('Plex6 0.2.16',"$Action using a verified backup")) { return }
+if (!$PSCmdlet.ShouldProcess('Plex6 0.2.19',"$Action using a verified backup")) { return }
 
 # Stage verified copies on the same volume as both application directories.
 # The restore record is published before the first change. A later run can
@@ -211,7 +222,7 @@ if (!$PSCmdlet.ShouldProcess('Plex6 0.2.16',"$Action using a verified backup")) 
 # for a restore.
 New-LocalDirectory $backups
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
-$tx=Join-Path $backups ("Plex6-0.2.16-$Action-$stamp-"+[guid]::NewGuid().ToString('N'))
+$tx=Join-Path $backups ("Plex6-0.2.19-$Action-$stamp-"+[guid]::NewGuid().ToString('N'))
 New-LocalDirectory $tx
 foreach ($step in $plan) {
     if ($step.Wanted -eq '-') { continue }
@@ -284,6 +295,6 @@ if ($restore) {
     'Restored the previous setup. Personal settings and existing mods were kept.'
     "Restore archive: $tx"
 } else {
-    'Plex6 0.2.16 installed. Enable native mods, start the game and choose Watch Plex6 at the TV.'
+    'Plex6 0.2.19 installed. Enable native mods, start the game and choose Watch Plex6 at the TV.'
     "Restore record: $record"
 }

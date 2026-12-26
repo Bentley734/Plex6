@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Shared TV hardware controls, displayed by Plex6 on the TV texture.
+//! Shared TV controls displayed by Plex6 and Digamma on their TV textures.
 use super::*;
 use vsrf::{App, TvWords};
 
@@ -60,18 +60,21 @@ impl TvConfig {
 
 impl TvState {
     pub(super) fn poll_tv_settings(&mut self, g: &Game<'_>, now: u64) {
-        if !self.plex_active || self.vsrf.app != App::Plex { return; }
-        // An older player may still request the retired mod menu. Drain it.
-        let _ = self.vsrf.take_settings_request();
-        let accept = (self.focus_mode || self.room.controls()) && self.tv_power
+        if !self.plex_active { return; }
+        let plex = self.vsrf.app == App::Plex;
+        // Only Plex6 used the retired menu. Digamma owns this word for Quit.
+        if plex { let _ = self.vsrf.take_settings_request(); }
+        let accept = (self.focus_mode || (plex && self.room.controls())) && self.tv_power
             && !self.own_menu_open && self.plex_pending.is_none()
             && !self.plex_remote.prompt.busy() && !any_viper_menu_open(now)
             && capture::is_game_foreground();
-        let before = self.cfg.tv_values();
-        let changes = self.vsrf.exchange_settings(before, accept);
-        if !changes.iter().any(|&word| word != 0) { return; }
-        self.cfg.apply_tv(changes);
-        let after = self.cfg.tv_values();
+        let cfg = &mut self.cfg;
+        let before = cfg.tv_values();
+        self.vsrf.exchange_settings(before, accept, |changes| {
+            cfg.apply_tv(changes);
+            cfg.tv_values()
+        });
+        let after = cfg.tv_values();
         if before == after { return; }
         if self.cfg.save_tv(g).is_err() {
             let _ = g.notify("TV settings changed but could not be saved.");

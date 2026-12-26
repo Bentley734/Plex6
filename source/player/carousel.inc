@@ -1,13 +1,13 @@
 // Plex6 horizontal shelves and sidebar. SPDX-License-Identifier: GPL-3.0-or-later
 static void rail_icon(int n,int x,int y,int active)
 {
-    unsigned c=active?0xff8f92:0xaba9c2;
+    unsigned c=active?PEACH:MUTED;
     if(n==0){
         for(int i=-10;i<=10;i++) for(int j=-11;j<=10;j++){
             float a=clamp01(10.5f-fabsf(i*.88f)+min(j,0));
             if(abs(i)<=2 && j>=3) a=0;
             if(j==10&&abs(i)>8)a=0;
-            tint(x+i,y+j,lerp(0xffab5e,0xc56afe,(i-j+20)/40.f),a);
+            tint(x+i,y+j,active?lerp(GOLD,HOT,(i-j+20)/40.f):MUTED,a);
         }
     } else if(n==1){
         disc(x-2,y-2,8,c,1.8f); line(x+3,y+3,x+9,y+9,1,c);
@@ -38,12 +38,56 @@ static void rail(const struct ui *u)
     int active=active_rail(u);
     for(int i=0;i<5;i++){
         int cy=174+i*48;
-        if(i==active)pane(45,cy-19,37,38,6,0x8c829e,0x9a8fbc,.26f,0xff9e95,u->rail?1.6f:0,1,0);
+        if(i==active)pane(45,cy-19,37,38,6,PEACH,HOT,.16f,PEACH,u->rail?1.6f:0,1,0);
         rail_icon(i,63,cy,i==active);
+    }
+}
+// Library categories are controls. Use scalable line icons in the two
+// flat themes, while keeping the user's actual cover art in full color.
+static void category_icon(int x,int y,int w,int h,int tile)
+{
+    int cx=x+w/2,cy=y+h/2;
+    int mono=is_theme(THEME_MINIMAL);
+    unsigned c=mono?WHITE:SEA;
+    pane(x,y,w,h,5,mono?0:0x37332c,mono?0:0x171719,1,EDGE,1,.45f,0);
+    if(w<62 || h<58){ disc(cx,cy,7,c,1.4f); return; }
+    if(tile==0){
+        disc(cx,cy,19,c,2.5f);
+        for(int j=-8;j<=8;j++)
+            line(cx-4,cy+j,cx-4+(8-abs(j))*1.72f,cy+j,.8f,c);
+    } else if(tile==1){
+        pane(cx-19,cy-7,38,23,3,0,0,0,c,2.5f,1,0);
+        line(cx-18,cy-8,cx-20,cy-15,1.3f,c);
+        line(cx-20,cy-15,cx+15,cy-22,1.3f,c);
+        line(cx+15,cy-22,cx+17,cy-15,1.3f,c);
+        line(cx-18,cy-8,cx+17,cy-15,1.3f,c);
+        for(int i=0;i<3;i++)line(cx-14+i*10,cy-16-i*2,cx-7+i*10,cy-10-i*2,1.2f,c);
+        line(cx-12,cy+3,cx+12,cy+3,1,c);
+        line(cx-12,cy+9,cx-1,cy+9,1,c);
+    } else if(tile==2){
+        pane(cx-21,cy-15,42,28,4,0,0,0,c,2.6f,1,0);
+        line(cx-10,cy+17,cx+10,cy+17,1.35f,c);
+        line(cx-4,cy-7,cx+5,cy-1,1.25f,c);
+        line(cx-4,cy+5,cx+5,cy-1,1.25f,c);
+        line(cx-4,cy-7,cx-4,cy+5,1.25f,c);
+    } else if(tile==3){
+        pane(cx-21,cy-13,31,26,4,0,0,0,c,2.6f,1,0);
+        line(cx+9,cy-5,cx+20,cy-11,1.3f,c);
+        line(cx+9,cy+5,cx+20,cy+11,1.3f,c);
+        line(cx+20,cy-11,cx+20,cy+11,1.3f,c);
+        disc(cx-13,cy-5,2,c,0);
+    } else {
+        disc(cx,cy,18,c,2.5f);
+        line(cx-10,cy,cx+10,cy,1.3f,c);
+        line(cx,cy-10,cx,cy+10,1.3f,c);
     }
 }
 static void artwork(int x,int y,int w,int h,int tile,const uint8_t *data)
 {
+    if(!data && (is_theme(THEME_MINIMAL)||is_theme(THEME_PLEX))) {
+        category_icon(x,y,w,h,tile);
+        return;
+    }
     GdiFlush();
     for(int j=0;j<h;j++)for(int i=max(-x,0);i<min(WIDTH-x,w);i++){
         int dx=x+i,dy=y+j;
@@ -78,7 +122,7 @@ static void card(const struct ui *u,int i,int index,int x,int focused)
     int more=i<0,library=u->stack[u->depth].kind==LIBRARIES;
     const struct pv_item *item=more?&u->continuing:&u->page.items[i];
     const char *title=more?"Continue Watching":item->title;
-    unsigned c=focused?INK:WHITE,d=focused?0x522d47:TEXT_DIM;
+    unsigned c=focused?INK:WHITE,d=focused?INK_DIM:TEXT_DIM;
     int y=focused?219:225,h=focused?171:159,w=focused?171:168;
     if(focused) x-=2;
     if(focused)focus_panel(x,y,w,h,11);
@@ -93,8 +137,8 @@ static void card(const struct ui *u,int i,int index,int x,int focused)
         int time_left=(int)((duration_ms-resume*1000LL+59999)/60000);
         snprintf(detail,sizeof detail,"%dm left",time_left);
         int span=aw-14;
-        pane(ax+7,ay+ah-10,span,4,2,0x463e54,0x584d62,.9f,0,0,0,0);
-        pane(ax+7,ay+ah-10,max(4,(int)(span*1000LL*resume/duration_ms)),4,2,0xff715c,0xffac70,1,0,0,0,0);
+        pane(ax+7,ay+ah-10,span,4,2,style->raised,EDGE,.9f,0,0,0,0);
+        pane(ax+7,ay+ah-10,max(4,(int)(span*1000LL*resume/duration_ms)),4,2,HOT,GOLD,1,0,0,0,0);
     } else if(more) strcpy(detail,"Pick up where you left off");
     else if(library && item->count_known) snprintf(detail,sizeof detail,"%d item%s",item->item_count,item->item_count==1?"":"s");
     else if(library) strcpy(detail,item->kind==PV_SHOW?"TV library":"Video library");
@@ -112,13 +156,13 @@ static void keyboard_view(struct ui *u)
 {
     glass(118,110,630,326,16,.94f);
     left(144,144,553,25,1,WHITE,"Search movies and TV shows");
-    pane(144,171,578,44,8,0x16152b,0x27253d,1,0x807799,1,.8,0);
+    pane(144,171,578,44,8,BG,style->panel2,1,EDGE,1,.8,0);
     left(158,192,548,20,0,u->query[0]?WHITE:MUTED,u->query[0]?u->query:"Type or choose letters");
     for(int i=0;i<40;i++){
         int x=144+(i%10)*58,y=232+(i/10)*46;
         int on=i==u->letter;
         if(on)focus_panel(x+2,y,49,34,7);
-        else pane(x+2,y,49,34,7,0x484361,0x383651,.85f,0,0,0,0);
+        else pane(x+2,y,49,34,7,style->raised,style->panel2,.85f,EDGE,1,.28f,0);
         char ch[2]={i<26?'A'+i:i<36?'0'+i-26:0,0};
         centered(x+2,y+17,49,i<36?17:12,1,on?INK:WHITE,i<36?ch:((const char*[]){"Space","Del","Clear","Find"})[i-36]);
     }
@@ -132,10 +176,10 @@ static void browse(struct ui *u)
     rail(u);
     if (u->search_open) { keyboard_view(u); return; }
     char heading[192],label[96];
-    const char *names[]={"Home","Search","Libraries","Continue Watching",u->mode==CAST?"TV settings":"Servers & settings"};
+    const char *names[]={"Home","Search","Libraries","Continue Watching","Settings"};
     snprintf(heading,sizeof heading,"%s",u->rail?names[u->rail_index]:first?"My libraries":at->kind==WATCH?"Continue watching":at->parent.title);
     upper(heading);
-    left(120,155,647,27,1,0x101023,heading);
+    left(120,155,647,27,1,BG,heading);
     left(118,153,647,27,1,WHITE,heading);
     if (u->rail) snprintf(label,sizeof label,"%s",u->pad?"A   /   OPEN":"ENTER  /  OPEN");
     else if(u->loading) strcpy(label,"PLEX   /   LOADING");
@@ -144,7 +188,7 @@ static void browse(struct ui *u)
     else snprintf(label,sizeof label,"%s   /   %d OF %d",at->kind==SEARCH?"SEARCH":u->local?"LOCAL":"PLEX",count?at->row+at->offset+1:0,u->page.total);
     int lw=first&&!u->rail&&!u->loading&&!u->error?159:min(278,31+(int)strlen(label)*8);
     glass(118,176,lw,29,7,.84f);
-    centered(118,190,lw,14,1,0x80eadd,label);
+    centered(118,190,lw,14,1,SEA,label);
     if(u->loading||u->error||!count){
         glass(118,235,539,112,11,.89f);
         left(138,270,503,20,1,WHITE,u->loading?"Connecting to Plex…":u->error?u->message:at->kind==SEARCH?"No matching titles":"No titles here yet");

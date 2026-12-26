@@ -7,7 +7,7 @@
 #include <string.h>
 #include "ui.h"
 
-enum { BG=0x0b1020, WHITE=0xf5f6fb, MUTED=0xb5bfd9, PEACH=0xffad79, SEA=0x73e4d1, INK=0x12172b };
+#include "palette.h"
 static HDC dc;
 static HBITMAP bitmap;
 static HGDIOBJ old;
@@ -54,7 +54,7 @@ static int init(void)
     if (!bitmap || !px) { view_destroy(); return 0; }
     old=SelectObject(dc,bitmap);
     SetBkMode(dc,TRANSPARENT);
-    if (!coast()) { view_destroy(); return 0; }
+    if (!skin_load()) { view_destroy(); return 0; }
     return 1;
 }
 
@@ -108,7 +108,7 @@ static void linking(const struct ui *u)
         text(66,254,520,21,0,0,MUTED,"Sign in and enter this code");
         for (int i=0;i<4;i++) {
             int x=67+i*116;
-            pane(x,299,102,89,10,0x393450,0x302b48,1,0xa390c6,1.3f,.72f,1);
+            pane(x,299,102,89,10,style->raised,style->panel2,1,EDGE,1.3f,.72f,1);
             pane(x+8,382,86,3,1.5f,GOLD,HOT,1,0,0,0,0);
             char glyph[2]={a->phase==CODE?a->code[i]:'-',0};
             centered(x,341,102,54,1,WHITE,glyph);
@@ -152,12 +152,12 @@ static void pattern(const struct ui *u)
     for (int i=0;i<7;i++) box(53+i*122,99,122,176,bars[i]);
     for (int i=0;i<14;i++) box(53+i*61,275,61,27,lerp(0x111111,WHITE,i/13.f));
     int x=54+(int)((GetTickCount64()%4000)*842/4000);
-    box(53,312,854,14,0x2a344d);
+    box(53,312,854,14,style->raised);
     box(x,307,10,24,WHITE);
     text(50,344,850,31,1,0,WHITE,u->connected?"TV reader detected":"Waiting for the TV reader");
     text(50,396,865,21,0,0,MUTED,u->connected?
         "Check the colors and moving white marker on the in-game screen.":
-        "Face Jason's TV and select Watch Plex6.");
+        "Face a compatible TV and select Watch Plex6.");
     bottom(u->pad?"A   Open Plex on TV        B   Back":"Enter   Open Plex on TV        Backspace   Back","960 × 540   /   BGRA");
 }
 
@@ -202,6 +202,7 @@ const uint8_t *draw(struct ui *u)
     if (bare && !u->settings && u->h==HEIGHT && !picture_filtered(&u->picture)) return u->pixels;
     if (!dc && !init()) return NULL;
     GdiFlush();
+    select_theme(u->settings && u->settings_tab==SETTINGS_THEMES ? u->settings_row : u->theme);
     if (u->settings) picture_page(u);
     else if (u->player) {
         player(u,native_width);

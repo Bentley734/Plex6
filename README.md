@@ -1,8 +1,8 @@
 # Plex6
 
-Watch your Plex library on compatible TVs in **Vodka Continued 1.1.1**. Start a show from the couch, click **L3** to step back into the room, and keep watching while you walk around or use your phone. Press **Y** to fine-tune the picture on the TV itself.
+Watch your Plex library on compatible TVs in **Vodka Continued 1.1.1**. Start a show from the couch, click **L3** to step back into the room, and keep watching while you walk around or use your phone. Press **Y** to adjust volume, change the theme or fine-tune the picture on the TV itself.
 
-**[Download Plex6 0.2.16 for Windows x64](https://github.com/Bentley734/Plex6/releases/download/v0.2.16/Plex6-v0.2.16-win64.zip)** · [Release notes](https://github.com/Bentley734/Plex6/releases/tag/v0.2.16) · [Build from source](BUILD.md)
+**[Download Plex6 0.2.19 for Windows x64](https://github.com/Bentley734/Plex6/releases/download/v0.2.19/Plex6-v0.2.19-win64.zip)** · [Release notes](https://github.com/Bentley734/Plex6/releases/tag/v0.2.19) · [Build from source](BUILD.md)
 
 ![Plex6 library with the remote controls visible](docs/library.png)
 
@@ -16,20 +16,19 @@ Watch your Plex library on compatible TVs in **Vodka Continued 1.1.1**. Start a 
 
 ## Install or upgrade
 
-Close the game, Plex6 and Digamma TV before making changes. Plex6 works on its own. The optional Digamma TV 0.1.5 package uses the same receiver and requires the portable VIper layout under `mods\viper`.
+Close the game, Plex6 and Digamma TV before making changes. Plex6 works on its own. The optional Digamma TV 0.1.6 package uses the same receiver and requires the portable VIper layout under `mods\viper`.
 
 | Current setup | Installation order |
 | --- | --- |
-| New installation or Plex6 0.2.15 alone | Install Plex6 0.2.16 directly. If you want both apps, install Digamma TV 0.1.5 afterward. |
-| Plex6 0.2.15 with Digamma TV 0.1.0–0.1.4 | **Upgrade Digamma TV to 0.1.5 first**, then install Plex6 0.2.16. |
-| Digamma TV 0.1.5 already installed | Install Plex6 0.2.16. Setup keeps the matching receiver in place. |
+| New setup or Plex6 0.2.15 or 0.2.16 alone | Install Plex6 0.2.19 first. Add [Digamma TV 0.1.6](https://github.com/Bentley734/Digamma-TV/releases/tag/v0.1.6) afterward if desired. |
+| Already using both apps | **Upgrade Digamma TV to 0.1.6 first**, then install Plex6 0.2.19. Setup keeps the matching receiver in place. |
 
-1. Download **Plex6-v0.2.16-win64.zip** from the release and extract the entire folder to a short local path. GitHub’s automatic source archives omit the compiled mod.
+1. Download **Plex6-v0.2.19-win64.zip** from the release and extract the entire folder to a short local path. GitHub’s automatic source archives omit the compiled mod.
 2. Run **Check installation.cmd**. Read the file plan and resolve any reported missing requirements. Then run **Install Plex6.cmd**. Keep the extracted folder for restore.
 3. In game, face a compatible TV while standing nearby or sitting in front of it. Release the sticks and triggers, then press **X** for **Watch Plex6**. The player opens automatically in TV view.
 4. On your phone or computer, sign in at [plex.tv/link](https://plex.tv/link) and enter the four characters shown on the TV. Keep the code private. Pick your server, browse your libraries or choose **Continue Watching**.
 
-Setup installs a modified VIper In-Game TV receiver or backs up and replaces a recognized stock 0.1.17 or Plex6 0.2.15 receiver. Keep only one active copy. Setup preserves existing settings and stops if it finds an unrecognized build of a file it would replace.
+Setup installs a modified VIper In-Game TV receiver or backs up and replaces a recognized stock 0.1.17, Plex6 0.2.15 or Plex6 0.2.16 receiver. Keep only one active copy. Setup preserves existing settings and stops if it finds an unrecognized build of a file it would replace.
 
 With both apps installed, the game may show a single **[X] Watch Plex6 / Play Digamma** action, especially from a seat. **X** opens Plex6 and **A** plays Digamma, even when there is only one prompt.
 
@@ -43,13 +42,23 @@ With both apps installed, the game may show a single **[X] Watch Plex6 / Play Di
 | Library | **LB**, **X**, **RB** | Switch server, change playback quality and refresh |
 | Browsing or playing | **Y** | Open settings inside Plex6 |
 | Playing | **D-pad left/right**, **A** | Highlight and activate an on-screen control |
-| Playing | **D-pad up/down** | Adjust volume |
+| Playing | **D-pad up/down** | Adjust volume in 5% steps, even with the controls hidden |
 
 ![Playback controls, chapter markers and episode details](docs/transport.png)
 
 The playback bar hides after three seconds while video is running. Press a direction to bring it back. Use the on-screen controls to pause, skip, choose audio or subtitles, and change speed when available.
 
 In room view, move the left stick to walk away. Playback continues while the game takes back input. The remote also releases after about four seconds of inactivity during playback or 30 seconds while paused or browsing. Choose **Watch Plex6** again to regain control. The phone and GameDeVIce take priority when open.
+
+## Volume and themes
+
+Press **Y** to open Settings, then **RB** for **Audio**. The slider goes from 0% to 200%. The center mark is normal volume. Boost quieter titles above 100% and lower the level if loud scenes distort. Press **A** to mute or unmute. During playback you can also select the speaker icon. Plex6 remembers the level and mute state. Windows, the game and Digamma keep their own volumes.
+
+![Plex6 volume at 200%](docs/audio-night.png)
+
+Press **Y** then **LB** for **Themes**. Preview a look with the D-pad, press **A** to keep it or **B** to cancel. Choose the original **Sunset**, charcoal and gold [Plex](docs/library-plex.png), white-on-black [Minimal](docs/library-minimal.png) or moonlit **Vice Nights**. Themes leave video colors and picture preferences unchanged.
+
+![Previewing Vice Nights](docs/themes-night.png)
 
 ## Adjust the picture
 
@@ -72,9 +81,9 @@ Press **Y** or select **Settings** in the library. Use **LB/RB** to switch tabs,
 
 ## Restore and privacy
 
-Close the game and both players. Run **Restore previous setup.cmd** from the extracted Plex6 package to reverse this installation. An upgrade returns Plex6 to 0.2.15. Keep the earlier installer for any further rollback. Leave the active VIper layout and `%LOCALAPPDATA%\Plex6\backups` in place.
+Close the game and both players. Run **Restore previous setup.cmd** from the extracted Plex6 package to reverse this installation. An upgrade restores your previous Plex6 version. Keep the earlier installer for any further rollback. Leave the active VIper layout and `%LOCALAPPDATA%\Plex6\backups` in place.
 
-If rolling back both apps, **reverse the installation order**. For a fresh Plex6-first setup, run Digamma TV’s **Restore.cmd** first. If Digamma TV was installed on Plex6 0.2.15, restore Plex6 0.2.16 first, then run Digamma TV’s **Restore.cmd**.
+If rolling back both apps, **reverse the installation order**. For a fresh Plex6-first setup, run Digamma TV’s **Restore.cmd** first. If you upgraded an existing pair, restore Plex6 0.2.19 first. Undo any earlier Plex6 upgrades made after you added Digamma TV, then run Digamma TV’s **Restore.cmd**.
 
 The player protects the saved link with Windows encryption for the current user. Restore leaves account and resume data in your profile. Keep your Plex6 profile, linking codes, tokens and server details private. The release contains sample UI previews and no library media.
 

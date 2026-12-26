@@ -23,13 +23,100 @@ static void check_brand(const uint8_t *pixels,int x,int y,int w,int h)
         exit(3);
     }
 }
-static void snapshot(const char *file)
+static const uint8_t *snapshot(const char *file)
 {
     const uint8_t *pixels=draw(&u);
     FILE *f=fopen(file,"wb");
     if (!pixels || !f || fwrite(pixels,4,WIDTH*HEIGHT,f)!=WIDTH*HEIGHT || fclose(f)) exit(1);
     if(!strcmp(file,"library.bgra"))check_brand(pixels,39,19,BRAND_W,BRAND_H);
     if(!strcmp(file,"transport.bgra"))check_brand(pixels,40,18,PLAYER_W,PLAYER_H);
+    return pixels;
+}
+static const uint8_t *theme_snapshot(const char *page)
+{
+    static const char *names[THEME_COUNT]={"sunset","plex","minimal","night"};
+    char path[64];
+    snprintf(path,sizeof path,"%s-%s.bgra",page,names[u.theme]);
+    return snapshot(path);
+}
+static void check_minimal(const uint8_t *frame)
+{
+    unsigned black=0,white=0;
+    assert(frame);
+    for(int i=0;i<WIDTH*HEIGHT;i++){
+        const uint8_t *p=frame+i*4;
+        if(p[0]!=p[1] || p[0]!=p[2]){
+            fprintf(stderr,"Minimal color leak at (%d,%d): #%02x%02x%02x\n",
+                    i%WIDTH,i/WIDTH,p[2],p[1],p[0]);
+            exit(4);
+        }
+        black+=p[0]==0;
+        white+=p[0]==255;
+    }
+    assert(black>WIDTH*HEIGHT/10 && white>500);
+}
+static void theme_checks(void)
+{
+    // Compare all but the header clock, which may advance during rendering.
+    enum { HEADER=90, STRIDE=WIDTH*4, SAMPLE_X=474, SAMPLE_Y=145, SAMPLE_W=432, SAMPLE_H=243 };
+    static uint8_t original[(HEIGHT-HEADER)*STRIDE],sample[SAMPLE_H][4*SAMPLE_W];
+    memcpy(original,draw(&u)+HEADER*STRIDE,sizeof original);
+    for(int theme=0;theme<THEME_COUNT;theme++){
+        u.theme=theme;
+        if(theme!=THEME_SUNSET){
+            const uint8_t *shelf=theme_snapshot("library");
+            assert(memcmp(original,shelf+HEADER*STRIDE,sizeof original));
+            if(theme==THEME_MINIMAL) check_minimal(shelf);
+        }
+        u.settings=u.tv_options=1;
+        u.settings_tab=SETTINGS_THEMES;
+        u.settings_row=theme;
+        const uint8_t *selector=theme_snapshot("themes");
+        static uint8_t header[HEADER*STRIDE];
+        memcpy(header,selector,sizeof header);
+        u.mode=PREVIEW;
+        u.tv_focus=u.tv_options=0;
+        // The theme picker is also available without a receiver.
+        assert(memcmp(header,draw(&u),sizeof header));
+        u.mode=CAST;
+        u.tv_focus=u.tv_options=1;
+        u.settings_tab=SETTINGS_AUDIO;
+        u.settings_row=0;
+        u.volume=theme==THEME_MINIMAL?0:theme==THEME_PLEX?100:theme==THEME_NIGHT?200:65;
+        u.restore_volume=200;
+        const uint8_t *audio=theme_snapshot("audio");
+        if(theme==THEME_MINIMAL)check_minimal(audio);
+        u.settings_tab=SETTINGS_PICTURE;
+        u.settings_row=PIC_BRIGHT;
+        const uint8_t *picture=theme==THEME_SUNSET?draw(&u):theme_snapshot("picture");
+        for(int j=0;j<SAMPLE_H;j++){
+            const uint8_t *line=picture+(SAMPLE_Y+j)*STRIDE+4*SAMPLE_X;
+            if(theme==THEME_SUNSET) memcpy(sample[j],line,sizeof sample[j]);
+            else assert(!memcmp(sample[j],line,sizeof sample[j]));
+        }
+        u.settings=u.tv_options=u.settings_row=0;
+    }
+    u.theme=THEME_SUNSET;
+    assert(!memcmp(original,draw(&u)+HEADER*STRIDE,sizeof original));
+    // An unapplied preview must disappear on return to the library.
+    u.settings=u.tv_options=1;
+    u.settings_tab=SETTINGS_THEMES;
+    u.settings_row=THEME_NIGHT;
+    assert(draw(&u) && u.theme==THEME_SUNSET);
+    u.settings=u.tv_options=u.settings_row=u.settings_tab=0;
+    assert(!memcmp(original,draw(&u)+HEADER*STRIDE,sizeof original));
+}
+static void transport_checks(void)
+{
+    // The overlay theme can change, but the video between its bars cannot.
+    for(int theme=THEME_PLEX;theme<THEME_COUNT;theme++){
+        u.theme=theme;
+        u.volume=theme==THEME_NIGHT?200:theme==THEME_PLEX?125:50;
+        const uint8_t *out=theme_snapshot("transport");
+        assert(!memcmp(out+80*WIDTH*4,u.pixels+80*WIDTH*4,230*WIDTH*4));
+        assert(!memcmp(u.pixels,skin_background,WIDTH*HEIGHT*4));
+    }
+    u.theme=THEME_SUNSET;
 }
 static void picture_checks(void)
 {
@@ -81,6 +168,9 @@ int main(void)
     u.picture=picture_defaults;
     u.seek=-1;
     snapshot("home.bgra");
+    u.theme=THEME_MINIMAL;
+    check_minimal(draw(&u));
+    u.theme=THEME_SUNSET;
     u.mode=SIGNAL_TEST;
     snapshot("signal.bgra");
     u.mode=CAST;
@@ -108,6 +198,7 @@ int main(void)
     u.continuing.resume_seconds=3300;
     u.stack[0].row=1;
     snapshot("library.bgra");
+    theme_checks();
     u.settings=u.tv_options=1;
     u.settings_row=PIC_BRIGHT;
     snapshot("picture.bgra");
@@ -127,6 +218,21 @@ int main(void)
     strcpy(u.page.items[2].title,"Sands of November");
     strcpy(u.page.items[3].title,"Radio hundred");
     snapshot("titles.bgra");
+    u.theme=THEME_MINIMAL;
+    check_minimal(draw(&u));
+    // A real cover should still carry color in a black-and-white interface.
+    for(int i=0;i<COVER_BYTES;i+=4){
+        u.covers[0][i+2]=255;
+        u.covers[0][i+3]=255;
+    }
+    u.has_cover[0]=1;
+    const uint8_t *frame=draw(&u);
+    int red=0;
+    for(int i=0;i<WIDTH*HEIGHT;i++)
+        red+=frame[4*i+2]==255 && !frame[4*i+1] && !frame[4*i];
+    assert(red>500);
+    u.has_cover[0]=0;
+    u.theme=THEME_SUNSET;
     u.player=u.paused=u.frame_ready=u.controls=1;
     u.volume=50;u.action=2;u.next_ready=1;
     u.selected.kind=PV_EPISODE;
@@ -146,11 +252,15 @@ int main(void)
     u.status.subtitle_tracks=2;u.status.audio_tracks=2;u.status.audio_track=1;
     u.chapters=(struct pv_chapters){.count=10,.seconds={0,897,1401,2034,2772,3278,3611,3974,4321,4751}};
     snapshot("transport.bgra");
+    transport_checks();
+    u.volume=0; u.action=SPEAKER_BUTTON;
+    snapshot("muted.bgra");
+    u.volume=50; u.action=2;
     u.settings=1;
     u.settings_row=PIC_TEMP;
     u.picture.value[PIC_TEMP]=14;
     snapshot("picture-video.bgra");
-    u.settings_tab=1;
+    u.settings_tab=SETTINGS_TV;
     u.settings_row=TV_EV;
     u.tv_value[TV_BRIGHT]=100;
     u.tv_value[TV_GLOW]=u.tv_value[TV_RES]=1;
@@ -161,7 +271,11 @@ int main(void)
     u.paused=u.controls=0;
     u.status.state=VIDEO_PLAYING;
     snapshot("hidden.bgra");
-    if(draw(&u)!=u.pixels)return 2;
+    for(int theme=0;theme<THEME_COUNT;theme++){
+        u.theme=theme;
+        if(draw(&u)!=u.pixels)return 2;
+    }
+    u.theme=THEME_SUNSET;
     u.seek=2;
     if(draw(&u)==u.pixels)return 2;
     u.seek=-1;u.status.state=VIDEO_EOF;

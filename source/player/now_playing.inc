@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 static void frosted_video(void)
 {
+    if(is_theme(THEME_MINIMAL)) {
+        box(0,0,WIDTH,78,0);
+        box(40,338,880,172,0);
+        box(0,510,WIDTH,30,0);
+        box(40,338,880,1,EDGE);
+        return;
+    }
     // Sample only the areas behind the two panels. Interpolate a small box
     // filter so fine high-contrast detail doesn't interfere with the labels.
     static unsigned small[70][122];
@@ -21,18 +28,18 @@ static void frosted_video(void)
         int top=y<=77;
         if(!top&&y<313)continue;
         for(int x=0;x<WIDTH;x++){
-            if(!top)tint(x,y,0x0c0a17,.81f*ease((y-313)/224.f));
+            if(!top)tint(x,y,BG,.81f*ease((y-313)/224.f));
             float dist=top?-3:sdf(x+.5f-40,y+.5f-338,880,172,13);
             if(dist>.5f)continue;
             int i=x/8,j=y/8;
             float fx=(x%8)*.125f,fy=(y%8)*.125f;
             unsigned v=lerp(lerp(small[j][i],small[j][i+1],fx),lerp(small[j+1][i],small[j+1][i+1],fx),fy);
-            unsigned base=lerp(v,0x11121e,top?.68f:.75f);
+            unsigned base=lerp(v,BG,top?.73f:.79f);
             tint(x,y,base,clamp01(.5f-dist));
             if(top&&y==76)tint(x,y,WHITE,.25f);
             else if(!top&&dist>-2.2f){
                 float a=clamp01(1-(x-40)/398.f-(y-338)/182.f),b=clamp01(1-(920-x)/384.f-(510-y)/180.f);
-                unsigned c=lerp(lerp(0x848490,HOT,a),0x61f7ff,b);
+                unsigned c=lerp(lerp(EDGE,HOT,a),SEA,b);
                 tint(x,y,c,(.42f+.53f*(a+b))*clamp01(2.1f+dist)*clamp01(.5f-dist));
             }
         }
@@ -47,24 +54,25 @@ static void triangle(int x,int y,int dir,int r,unsigned c)
 static void player_header(const struct ui *u)
 {
     wordmark(40,18,1);
-    pane(154,29,99,21,5,0x22192b,0x352235,.62f,0xff769a,1.6f,1,0);
-    centered(154,39,99,12,1,0xff9d94,"NOW PLAYING");
+    pane(154,29,99,21,5,BG,style->panel2,.78f,PEACH,1.4f,1,0);
+    centered(154,39,99,12,1,PEACH,"NOW PLAYING");
     SYSTEMTIME t; GetLocalTime(&t);
     char buf[128];
     snprintf(buf,sizeof buf,"%u:%02u %s",t.wHour%12?t.wHour%12:12,t.wMinute,t.wHour<12?"AM":"PM");
     text(755,16,165,16,1,1,WHITE,buf);
-    snprintf(buf,sizeof buf,"%s   •   %u × %u   •   %s %d%%   •   %s",
+    snprintf(buf,sizeof buf,"%s   •   %u × %u   •   %s",
              u->status.direct?"DIRECT":u->high?"720p TARGET":"360p TARGET",u->w,u->h,
-             u->status.audio_available?"VOL":"AUDIO OFF",u->volume,u->pad?"CONTROLLER":"KEYBOARD");
-    text(362,39,558,11,0,1,0xd9d6de,buf);
+             u->volume_error?"VOLUME NOT SAVED":!u->status.audio_available?"AUDIO OFF":
+             !u->volume?"MUTED":u->pad?"CONTROLLER":"KEYBOARD");
+    text(362,39,558,11,0,1,TEXT_DIM,buf);
 }
 static int chip(int x,const char *label)
 {
     if(!label||!*label)return x;
     int w=min(151,13+(int)strlen(label)*6);
     if(x+w>745)return x;
-    pane(x,395,w,15,3,0xcebdcc,0xf1d9d8,.18f,WHITE,.65f,.1f,0);
-    centered(x,402,w,10,1,0xe7e3ed,label);
+    pane(x,395,w,15,3,MUTED,TEXT_DIM,.18f,WHITE,.65f,.1f,0);
+    centered(x,402,w,10,1,WHITE,label);
     return x+w+6;
 }
 static void media_labels(const struct ui *u)
@@ -80,7 +88,7 @@ static void media_labels(const struct ui *u)
     else if(it->kind==PV_EPISODE)snprintf(detail,sizeof detail,"%s",u->current.season.title[0]?u->current.season.title:"Episode");
     else if(it->duration_ms>0)snprintf(detail,sizeof detail,"Movie   •   %lld min",(long long)(it->duration_ms/60000));
     else strcpy(detail,"Movie");
-    left(60,383,679,14,0,0xe0dce6,detail);
+    left(60,383,679,14,0,TEXT_DIM,detail);
     int x=60;
     if(it->genre[0]){strcpy(buf,it->genre); upper(buf);x=chip(x,buf);}
     if(it->year){snprintf(buf,sizeof buf,"%d",it->year);x=chip(x,buf);}
@@ -89,43 +97,70 @@ static void media_labels(const struct ui *u)
     if(u->status.subtitle_tracks)x=chip(x,u->status.subtitle_track?"CC ON":"CC");
     if(x==60)chip(x,u->status.direct?"DIRECT PLAY":"PLEX TRANSCODE");
     if(u->next_ready==1){
-        pane(760,354,140,53,7,0x817885,0x9c94a5,.25f,0xd5cee5,1,.32f,0);
+        pane(760,354,140,53,7,EDGE,EDGE,.25f,TEXT_DIM,1,.32f,0);
         if(u->next_art)artwork(767,362,28,37,0,u->next_cover);
         else artwork(767,362,28,37,0,NULL);
-        left(802,367,90,10,1,0xcac6d6,"UP NEXT");
+        left(802,367,90,10,1,SEA,"UP NEXT");
         if(u->next.episode_number&&u->next.season_number)
             snprintf(buf,sizeof buf,"S%d  •  E%d",u->next.season_number,u->next.episode_number);
         else strcpy(buf,"Episode");
         left(802,380,90,12,1,WHITE,buf);
-        left(802,393,93,10,0,0xe1ddec,u->next.title);
+        left(802,393,93,10,0,TEXT_DIM,u->next.title);
     }
 }
 static void timeline(const struct ui *u,int elapsed,int total)
 {
     int w=total>0?(int)(840LL*min(total,max(0,elapsed))/total):0;
-    if(w>0) {
+    if(w>0 && (is_theme(THEME_NIGHT)||is_theme(THEME_SUNSET))) {
         for(int j=-11;j<=11;j++){
             float k=1-abs(j)/11.f;
-            for(int i=0;i<w;i++) tint(60+i,427+j,lerp(0xff348f,0xff8d49,i/(float)w),k*k*.36f);
+            for(int i=0;i<w;i++) tint(60+i,427+j,lerp(HOT,GOLD,i/(float)w),k*k*.36f);
         }
     }
-    pane(60,424,840,6,3,0xcccccc,0xbcbac7,.27f,0,0,0,0);
-    if(w) pane(60,424,w,6,min(3.f,w*.5f),0xff43ab,0xff9645,1,0,0,0,0);
+    pane(60,424,840,6,3,MUTED,MUTED,.27f,0,0,0,0);
+    if(w) pane(60,424,w,6,min(3.f,w*.5f),HOT,is_theme(THEME_NIGHT)?SEA:GOLD,1,0,0,0,0);
     if(total>0)for(int i=0;i<u->chapters.count;i++) {
         int at=u->chapters.seconds[i];
         if(at>0&&at<total) pane(60+(int)(840LL*at/total),421,2,12,1,WHITE,WHITE,.45f,0,0,0,0);
     }
-    if(total>0)pane(52+w,419,16,16,8,0xff6b79,0xff9947,1,0xffbdb4,1.6f,1,2);
+    if(total>0)pane(52+w,419,16,16,8,HOT,GOLD,1,WHITE,1.6f,1,2);
     char a[24],b[24],rest[30];
     clock_text(a,elapsed); clock_text(b,max(0,total-elapsed));snprintf(rest,sizeof rest,"−%s",b);
-    left(60,442,111,12,0,0xd0cbd1,a);
-    if(total>0)text(792,430,108,12,0,1,0xd0cbd1,rest);
+    left(60,442,111,12,0,TEXT_DIM,a);
+    if(total>0)text(792,430,108,12,0,1,TEXT_DIM,rest);
 }
 static void rate_text(char *out,int rate)
 {
     if(rate<=0)rate=100;
     if(rate%10==0)snprintf(out,24,"%d.%d×",rate/100,rate%100/10);
     else snprintf(out,24,"%d.%02d×",rate/100,rate%100);
+}
+static void speaker_icon(int x,int y,int volume,unsigned c)
+{
+    pane(x-10,y-4,6,8,1,c,c,1,0,0,0,0);
+    for(int j=0;j<=5;j++) line(x-6+j,y-3-j,x-6+j,y+3+j,.65f,c);
+    if(!volume){
+        line(x+3,y-3,x+9,y+3,1,c);
+        line(x+3,y+3,x+9,y-3,1,c);
+    } else {
+        for(int r=6;r<=(volume>45?10:6);r+=4)for(int j=-4;j<4;j++){
+            float a=.19f*j,b=a+.19f;
+            line(x-1+r*cosf(a),y+r*sinf(a),x-1+r*cosf(b),y+r*sinf(b),.82f,c);
+        }
+    }
+}
+static void volume_bar(int x,int y,int width,int level,int large)
+{
+    int h=large?6:3,r=large?12:6;
+    int filled=width*level/VIDEO_VOLUME_MAX, normal=width*VIDEO_VOLUME_NORMAL/VIDEO_VOLUME_MAX;
+    unsigned accent=level>VIDEO_VOLUME_NORMAL?PEACH:HOT;
+    pane(x,y-h,width,h*2,h,EDGE,EDGE,.55f,0,0,0,0);
+    if(filled) pane(x,y-h,filled,h*2,min(h,filled*.5f),GOLD,accent,1,0,0,0,0);
+    // Mark normal gain on both sliders, even in monochrome.
+    pane(x+normal-1,y-h-3,2,2*h+6,1,WHITE,WHITE,.86f,0,0,0,0);
+    if(filled>normal) pane(x+normal-1,y-h,2,2*h,0,INK,INK,.68f,0,0,0,0);
+    disc(x+filled,y,r,WHITE,0);
+    if(large)disc(x+filled,y,r-4,level?accent:EDGE,0);
 }
 static void play_buttons(const struct ui *u)
 {
@@ -134,13 +169,13 @@ static void play_buttons(const struct ui *u)
     int chapter=0;
     for(int k=0;k<u->chapters.count;k++)if(u->chapters.seconds[k]>t+1){chapter=1;break;}
     char speed[24];rate_text(speed,u->status.rate_percent);
-    for(int i=0;i<8;i++){
+    for(int i=0;i<TRANSPORT_COUNT;i++){
         int x=transport_x(i),y=466,on=active==i;
         int r=on?21:17;
         int enabled=i!=4||chapter||u->next_ready==1;
-        unsigned color=!enabled?0x8c8998:on?WHITE:0xe8e7ed;
-        pane(x-r,y-r,2*r,2*r,r,on?0xff459f:0x918999,on?0xff9352:0x817e8d,on?1:.22f,
-             on?0xffb5a0:0xaaa6b6,on?2:1.2f,on?.68f:.36f,on?2:0);
+        unsigned color=on?INK:enabled?WHITE:EDGE;
+        pane(x-r,y-r,2*r,2*r,r,on?HOT:EDGE,on?GOLD:EDGE,on?1:.22f,
+             on?WHITE:MUTED,on?2:1.2f,on?.68f:.36f,on?2:0);
         if(i==0||i==4){
             int dir=i==4?1:-1;
             triangle(x-dir,y,dir,6,color);
@@ -158,14 +193,20 @@ static void play_buttons(const struct ui *u)
             else for(int j=-1;j<=1;j+=2)pane(x+j*4-2,y-8,4,16,1.6f,color,color,1,0,0,0,0);
         }else if(i==5){
             pane(x-8,y-6,16,12,2,color,color,1,0,0,0,0);
-            centered(x-8,y,16,9,1,0x292136,"CC");
+            centered(x-8,y,16,9,1,on?GOLD:BG,"CC");
         }else if(i==6)centered(x-r,y,r*2,strlen(speed)>5?10:11,1,color,speed);
+        else if(i==SPEAKER_BUTTON)speaker_icon(x,y,u->volume,color);
         else for(int j=0;j<3;j++)disc(x-6+j*6,y,2,color,0);
     }
     pane(529,452,1,28,0,WHITE,WHITE,.25f,0,0,0,0);
-    const char *labels[]={"PREVIOUS","BACK 10 s",u->paused?"PLAY":"PAUSE","AHEAD 10 s",
+    pane(681,452,1,28,0,WHITE,WHITE,.25f,0,0,0,0);
+    volume_bar(HUD_VOLUME_X,HUD_VOLUME_Y,HUD_VOLUME_W,u->volume,0);
+    char volume[16];
+    snprintf(volume,sizeof volume,"%d%%",u->volume);
+    centered(856,HUD_VOLUME_Y,52,15,1,u->volume>VIDEO_VOLUME_NORMAL?PEACH:WHITE,volume);
+    const char *labels[TRANSPORT_COUNT]={"PREVIOUS","BACK 10 s",u->paused?"PLAY":"PAUSE","AHEAD 10 s",
         chapter?"NEXT CHAPTER":u->next_ready==1?"NEXT EPISODE":"NEXT UNAVAILABLE",
-        "AUDIO / CC","SPEED","MORE"};
+        "AUDIO / CC","SPEED","MORE",u->volume?"MUTE":"UNMUTE"};
     int x=transport_x(active);
     centered(x-74,496,148,12,1,WHITE,labels[active]);
 }
@@ -188,7 +229,7 @@ static void player_popup(const struct ui *u)
         }
         const char *rows[4]={a,b};
         int n=2;
-        if(!audio && u->mode==CAST)rows[n++]="TV settings";
+        if(!audio)rows[n++]="Settings";
         if(!audio && u->next_ready==1)rows[n++]="Play next episode";
         glass(587,178,332,38+n*34,10,.94f);
         left(600,195,305,13,1,SEA,audio?"SUBTITLES & AUDIO":"MORE  /  PLAYBACK");
@@ -208,28 +249,28 @@ static void playback_overlay(const struct ui *u)
     int t=u->seek>=0?u->seek:u->status.position_seconds;
     int d=u->selected.duration_ms>0?(int)(u->selected.duration_ms/1000):u->status.duration_seconds;
     timeline(u,t,d);play_buttons(u);player_popup(u);
-    const unsigned hint=0xe8e5ed;
+    const unsigned hint=WHITE;
     if(u->pad){
-        disc(52,525,9,0x54ce6f,1.5f);centered(43,525,18,12,1,0x54ce6f,"A");
-        disc(162,525,9,0xf65865,1.5f);centered(153,525,18,12,1,0xf65865,"B");
+        unsigned a=button_color(0x54ce6f), b=button_color(0xf65865);
+        disc(52,525,9,a,1.5f);centered(43,525,18,12,1,a,"A");
+        disc(162,525,9,b,1.5f);centered(153,525,18,12,1,b,"B");
         left(68,525,69,14,1,hint,"Select");
         left(178,525,61,14,1,hint,u->popup?"Close":"Back");
         if(has_tv_settings(u))settings_hint(267,525,14);
     }else{
         left(42,525,97,13,1,hint,"Enter   Select");
         left(151,525,133,13,1,hint,u->popup?"Backspace   Close":"Backspace   Back");
+        if(has_tv_settings(u))left(290,525,100,13,1,hint,"Y   Settings");
     }
     if(u->popup){
         centered(406,525,237,14,1,hint,"↑ ↓    Choose option");
     }else{
         centered(406,525,237,14,1,hint,"← →    Choose button");
         left(675,525,104,14,1,hint,"↑ ↓    Volume");
-        char vol[16];
-        snprintf(vol,sizeof vol,"%d%%",u->volume);
-        centered(813,525,76,14,1,WHITE,vol);
+        centered(813,525,76,14,1,WHITE,u->volume?"Mute":"Unmute");
         for(int i=0;i<2;i++){
             int x=i?889:783;
-            pane(x,515,30,20,6,0x817885,0x9c94a5,.25f,0xd5cee5,1,.5f,0);
+            pane(x,515,30,20,6,EDGE,EDGE,.25f,TEXT_DIM,1,.5f,0);
             centered(x,525,30,16,1,WHITE,i?"+":"−");
         }
     }

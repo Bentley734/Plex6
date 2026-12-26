@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Send the current emulator image and projected glass bounds to the VISE script
 //! tick. The physical surface is independent and never waits for the HUD.
-use super::{native_prompt::Shared, vsrf::VsrfFrame, win32};
+use super::{
+    gpu_tex::{blit_frame_rgba, AspectMode, BlitParams},
+    native_prompt::Shared, vsrf::VsrfFrame, win32,
+};
 use core::{
     ffi::c_void,
     sync::atomic::{AtomicU32, AtomicU64, Ordering},
@@ -19,6 +22,7 @@ pub(super) struct Motion {
     client: Option<(Window, ClientRect)>,
     retry: u64,
     sent: u64,
+    params: Option<BlitParams>,
 }
 
 fn client_api() -> Option<(Window, ClientRect)> {
@@ -65,7 +69,7 @@ unsafe fn publish(
     frame: &VsrfFrame,
     bounds: [f32; 4],
     stamp: u64,
-    copy: bool,
+    copy: Option<BlitParams>,
 ) -> bool {
     let lock = &*base.cast::<AtomicU32>();
     if lock
@@ -74,10 +78,19 @@ unsafe fn publish(
     {
         return false;
     }
-    if copy {
+    if let Some(params) = copy {
         let pixels = core::slice::from_raw_parts_mut(base.add(HEADER), frame.bgra.len());
-        for (dst, src) in pixels.chunks_exact_mut(4).zip(frame.bgra.chunks_exact(4)) {
-            dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+        // Keep the direct swizzle for the common path. If the TV has an SDR
+        // adjustment, perform it during conversion, without another canvas.
+        if params.brightness_pct == 100 && !params.crt_scanlines &&
+           matches!(params.aspect, AspectMode::Widescreen16x9 | AspectMode::AutoFit | AspectMode::FillCrop) {
+            for (dst, src) in pixels.chunks_exact_mut(4).zip(frame.bgra.chunks_exact(4)) {
+                dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+            }
+        } else {
+            let pitch = frame.width as usize * 4;
+            blit_frame_rgba(&frame.bgra, frame.width, frame.height, pitch,
+                            pixels, frame.width, frame.height, pitch, params);
         }
         let seq = base.add(16).cast::<u64>();
         seq.write(seq.read().wrapping_add(1).max(1));
@@ -112,6 +125,7 @@ impl Motion {
         frame: &VsrfFrame,
         rect: ImageRect,
         stage: (f32, f32),
+        params: BlitParams,
     ) -> bool {
         let Some(bounds) = sprite(rect, stage) else {
             self.hide();
@@ -140,12 +154,13 @@ impl Motion {
                 frame,
                 bounds,
                 view.stamp(),
-                self.sent != frame.seq,
+                (self.sent != frame.seq || self.params != Some(params)).then_some(params),
             )
         } {
             return self.sent != 0;
         }
         self.sent = frame.seq;
+        self.params = Some(params);
         true
     }
     pub(super) fn hide(&mut self) {
@@ -187,18 +202,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(b, [0.5, 0.5, 0.625, 0.5]);
-        assert!(unsafe { publish(ptr, &f, b, 100, true) });
+        let params = BlitParams { src_bgra: true, ..Default::default() };
+        assert!(unsafe { publish(ptr, &f, b, 100, Some(params)) });
         assert_eq!(&buffer[1..3], &[100, 1]);
         assert_eq!(buffer[8].to_le_bytes(), [1, 2, 3, 255, 5, 6, 7, 255]);
         f.bgra.fill(0);
         buffer[0] = 1;
-        assert!(!unsafe { publish(ptr, &f, b, 120, true) });
+        assert!(!unsafe { publish(ptr, &f, b, 120, Some(params)) });
         assert_eq!(buffer[1], 100);
         buffer[0] = 0;
-        assert!(unsafe { publish(ptr, &f, b, 140, false) });
+        assert!(unsafe { publish(ptr, &f, b, 140, None) });
         assert_eq!(buffer[2], 1);
-        assert!(unsafe { publish(ptr, &f, b, 160, true) });
+        assert!(unsafe { publish(ptr, &f, b, 160, Some(params)) });
         assert_eq!(buffer[2], 2);
         assert_eq!(buffer[8].to_le_bytes(), [0, 0, 0, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn motion_respects_tv_brightness_scanlines_and_aspect() {
+        let mut buffer = alloc::vec![0u64; BYTES/8];
+        let ptr = buffer.as_mut_ptr().cast::<u8>();
+        let f = VsrfFrame {
+            width: 8,
+            height: 4,
+            bgra: alloc::vec![128; 8*4*4],
+            ..Default::default()
+        };
+        let params = BlitParams {
+            src_bgra: true, brightness_pct: 50, crt_scanlines: true,
+            aspect: AspectMode::Classic4x3, ..Default::default()
+        };
+        assert!(unsafe { publish(ptr, &f, [0.5;4], 100, Some(params)) });
+        let pixels = unsafe { core::slice::from_raw_parts(ptr.add(HEADER), f.bgra.len()) };
+        assert_eq!(&pixels[..4], &[0,0,0,255]);
+        assert!(pixels[4] > 0 && pixels[4] < 128);
+        assert!(pixels[36] < pixels[4]);
+        assert_eq!(pixels[39], 255);
     }
 }
